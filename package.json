@@ -1,0 +1,52 @@
+{
+  "name": "tracekit",
+  "version": "0.1.0",
+  "description": "Cross-harness coding-agent trajectory debugger, deterministic failure-mode clusterer, and ATIF v2.0 eval/RL exporter.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "tracekit": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22",
+    "bun": ">=1.1"
+  },
+  "scripts": {
+    "dev": "bun src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:node": "bun build src/cli.ts --target=node --outfile=dist/cli.js --banner='#!/usr/bin/env node'",
+    "build:bin": "bun build --compile src/cli.ts --outfile=dist/tracekit",
+    "build": "bun run build:node && bun run build:bin",
+    "prepublishOnly": "bun run typecheck && bun test && bun run build:node"
+  },
+  "dependencies": {
+    "@effect/cli": "0.77.2",
+    "@effect/platform": "0.97.4",
+    "@effect/platform-node": "0.108.5",
+    "effect": "3.22.6"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.5",
+    "@types/node": "22.19.3",
+    "typescript": "5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mherzog4/tracekit.git"
+  },
+  "keywords": [
+    "atif",
+    "coding-agent",
+    "trajectory",
+    "eval",
+    "claude-code",
+    "codex",
+    "pi"
+  ]
+}
