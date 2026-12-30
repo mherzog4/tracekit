@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.tracekit/
+*.log
+.DS_Store
+coverage/
+.bun/

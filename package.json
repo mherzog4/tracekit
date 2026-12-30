@@ -1,0 +1,55 @@
+{
+  "name": "tracekit",
+  "version": "0.1.0",
+  "description": "Cross-harness coding-agent trajectory debugger, deterministic failure-mode clusterer, and ATIF v2.0 eval/RL exporter.",
+  "license": "MIT",
+  "author": "Matt Herzog",
+  "type": "module",
+  "bin": {
+    "tracekit": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "schemas",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22",
+    "bun": ">=1.1.0"
+  },
+  "scripts": {
+    "dev": "bun src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run build:node && bun run build:bin",
+    "build:node": "bun build src/cli.ts --outfile dist/cli.js --target node --format esm && chmod +x dist/cli.js",
+    "build:bin": "bun build --compile src/cli.ts --outfile dist/tracekit",
+    "start": "node dist/cli.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mherzog4/tracekit.git"
+  },
+  "keywords": [
+    "atif",
+    "coding-agent",
+    "trajectory",
+    "debugger",
+    "evals",
+    "claude-code",
+    "codex",
+    "pi"
+  ],
+  "dependencies": {
+    "@effect/cli": "0.77.2",
+    "@effect/platform": "0.97.2",
+    "@effect/platform-node": "0.108.5",
+    "effect": "3.22.6"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.2"
+  }
+}
