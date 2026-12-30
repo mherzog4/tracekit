@@ -7,6 +7,7 @@ export function detectSubagentOrphan(doc: DetectorDocument): FailureFinding[] {
   const byParent = new Map<string, typeof doc.trajectories>()
   for (const trajectory of doc.trajectories) {
     if (!trajectory.parent_trajectory_id) continue
+    if (trajectory.parent_reason && trajectory.parent_reason !== "subagent") continue
     const list = byParent.get(trajectory.parent_trajectory_id) ?? []
     list.push(trajectory)
     byParent.set(trajectory.parent_trajectory_id, list)

@@ -13,7 +13,7 @@ import type { Action, ContentPart, Step, TrajectoryBundle } from "../atif/types.
 import { TRACEKIT_SOURCE_NAMESPACE } from "../atif/types.ts"
 import { asBoolean, asString, isRecord, textFromUnknown } from "../util/json.ts"
 import { readJsonlFile } from "../util/jsonl.ts"
-import { encodePiProject, walkFiles } from "./discovery.ts"
+import { encodePiProject, resolvePathKind, walkFiles } from "./discovery.ts"
 import type { AdapterOptions, DiscoveredSession, HarnessAdapter, ParseResult } from "./types.ts"
 import { homeDir } from "./types.ts"
 
@@ -190,7 +190,15 @@ export const piAdapter: HarnessAdapter = {
   id: "pi",
 
   async discover(options) {
-    if (options?.path) return [{ harness: "pi", path: options.path }]
+    if (options?.path) {
+      const kind = await resolvePathKind(options.path)
+      if (kind === "file") return [{ harness: "pi", path: options.path }]
+      if (kind === "directory") {
+        const files = await walkFiles(options.path, (_p, name) => name.endsWith(".jsonl"))
+        return files.map((path) => ({ harness: "pi" as const, path }))
+      }
+      throw new Error(`pi path not found: ${options.path}`)
+    }
     const root = join(piRoot(options), "agent", "sessions")
     const files = await walkFiles(root, (_p, name) => name.endsWith(".jsonl"))
     let sessions: DiscoveredSession[] = files.map((path) => ({ harness: "pi", path }))

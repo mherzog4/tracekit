@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { redactText } from "../src/redact/redactor.ts"
+import { redactDocument, redactText, redactUnknownValue } from "../src/redact/redactor.ts"
+import type { AtifDocument } from "../src/atif/types.ts"
 
 describe("secret and path redactor", () => {
   test("masks API keys, tokens, private keys, env secrets, and home paths", () => {
@@ -19,5 +20,48 @@ describe("secret and path redactor", () => {
     expect(output).toContain("[REDACTED_GITHUB_TOKEN]")
     expect(output).toContain("[REDACTED_PRIVATE_KEY]")
     expect(output).toContain("~/project/src/index.ts")
+  })
+
+  test("redacts secret-named structured fields and compaction summaries", () => {
+    const structured = redactUnknownValue({ password: "hunter2", nested: { api_key: "plain-secret" } }) as {
+      password: string
+      nested: { api_key: string }
+    }
+    expect(structured.password).toBe("[REDACTED_SECRET]")
+    expect(structured.nested.api_key).toBe("[REDACTED_SECRET]")
+
+    const doc: AtifDocument = {
+      meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+      sessions: [],
+      trajectories: [
+        {
+          record: {
+            type: "trajectory",
+            trajectory_id: "t1",
+            trajectory: {
+              agent: { name: "demo" },
+              extensions: { "io.github.mherzog4.tracekit.source": { path: "/home/alice/secret.jsonl" } },
+            },
+          },
+          steps: [
+            {
+              type: "step",
+              trajectory_id: "t1",
+              step: {
+                step_id: 1,
+                source: "system",
+                content: [{ type: "text", text: "summary" }],
+                compaction: { summary: "token sk-abcdefghijklmnopqrstuvwxyz1234 at /home/alice/app" },
+              },
+            },
+          ],
+        },
+      ],
+      extensions: [],
+    }
+    const redacted = redactDocument(doc, { home: "/home/alice", username: "alice" }).document
+    const summary = redacted.trajectories[0]?.steps[0]?.step.compaction?.summary ?? ""
+    expect(summary).not.toContain("sk-abcdefghijklmnopqrstuvwxyz1234")
+    expect(JSON.stringify(redacted)).not.toContain("/home/alice")
   })
 })

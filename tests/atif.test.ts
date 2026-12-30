@@ -42,6 +42,25 @@ describe("ATIF v2.0 validator", () => {
     expect(result.issues.some((issue) => /Inclusive token/i.test(issue.message))).toBe(true)
   })
 
+  test("rejects canonical.type without a matching payload", () => {
+    const text = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}',
+      '{"type":"trajectory","trajectory_id":"t1","trajectory":{"agent":{"name":"demo"},"step_count":1,"first_step_id":1}}',
+      '{"type":"step","trajectory_id":"t1","step":{"step_id":1,"source":"agent","content":[{"type":"action","action_id":"c1"}],"actions":[{"action_id":"c1","name":"Bash","canonical":{"type":"shell_command"}}]}}',
+    ].join("\n")
+    const result = validateAtifText(text)
+    expect(result.ok).toBe(false)
+  })
+
+  test("rejects empty event records", () => {
+    const text = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}',
+      '{"type":"event","event":{}}',
+    ].join("\n")
+    const result = validateAtifText(text)
+    expect(result.ok).toBe(false)
+  })
+
   test("rejects trajectories missing canonical.type", () => {
     const text = [
       '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}',

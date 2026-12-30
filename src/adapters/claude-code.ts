@@ -13,7 +13,7 @@ import type { Action, ContentPart, Step, StepMetrics, TrajectoryBundle } from ".
 import { TRACEKIT_SOURCE_NAMESPACE } from "../atif/types.ts"
 import { asBoolean, asString, isRecord, textFromUnknown } from "../util/json.ts"
 import { readJsonlFile } from "../util/jsonl.ts"
-import { encodeClaudeProject, listDir, pathExists, walkFiles } from "./discovery.ts"
+import { encodeClaudeProject, listDir, pathExists, resolvePathKind, walkFiles } from "./discovery.ts"
 import type { AdapterOptions, DiscoveredSession, HarnessAdapter, ParseResult } from "./types.ts"
 import { homeDir } from "./types.ts"
 
@@ -283,7 +283,13 @@ export const claudeCodeAdapter: HarnessAdapter = {
 
   async discover(options) {
     if (options?.path) {
-      return [{ harness: "claude-code", path: options.path }]
+      const kind = await resolvePathKind(options.path)
+      if (kind === "file") return [{ harness: "claude-code", path: options.path }]
+      if (kind === "directory") {
+        const files = await walkFiles(options.path, (path, name) => name.endsWith(".jsonl") && !path.includes("/subagents/"))
+        return files.map((path) => ({ harness: "claude-code" as const, path }))
+      }
+      throw new Error(`Claude Code path not found: ${options.path}`)
     }
     const root = join(claudeRoot(options), "projects")
     const files = await walkFiles(root, (_path, name) => name.endsWith(".jsonl") && !name.includes("/subagents/"))

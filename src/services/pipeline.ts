@@ -1,7 +1,8 @@
 import { Effect, Stream } from "effect"
+import { createHash } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
-import { serializeDocument } from "../atif/document.ts"
+import { join, resolve } from "node:path"
+import { mergeDocuments, serializeDocument } from "../atif/document.ts"
 import { findingsToExtensionRows } from "../atif/failures.ts"
 import type { AtifDocument } from "../atif/types.ts"
 import { validateAtifText } from "../atif/validator.ts"
@@ -9,7 +10,7 @@ import { discoverSessions, parseSession, resolveHarnesses, type HarnessId } from
 import { analyzeDocument, documentToDetectorView } from "../detectors/index.ts"
 import type { FailureFinding } from "../detectors/types.ts"
 import { documentToEvalRows } from "../export/evals.ts"
-import { redactDocument } from "../redact/redactor.ts"
+import { redactDocument, redactUnknownValue } from "../redact/redactor.ts"
 import { buildReport, renderMarkdown, type ReportPayload } from "../report/format.ts"
 import {
   defaultStoreDir,
@@ -48,9 +49,7 @@ export const ingestSessions = (options: IngestOptions) =>
       const store = options.out ?? defaultStoreDir(options.cwd)
       await ensureStore(store)
       const discovered = options.path
-        ? harnesses.length === 1
-          ? [{ harness: harnesses[0] as HarnessId, path: options.path }]
-          : await inferPathHarness(options.path, harnesses)
+        ? await discoverPath(options.path, harnesses, options.home)
         : await discoverSessions(harnesses, { home: options.home, cwd: options.cwd })
 
       const index = await readIndex(store)
@@ -63,7 +62,7 @@ export const ingestSessions = (options: IngestOptions) =>
               Effect.tryPromise({
                 try: async () => {
                   const parsed = await parseSession(session.harness, session.path, { path: session.path, home: options.home })
-                  const id = `${session.harness}-${basename(session.path).replace(/\.jsonl(\.zst)?$/, "")}`
+                  const id = storeId(session.harness, session.path, parsed.document)
                   const output_path = await writeSessionDocument(store, id, parsed.document)
                   const entry = {
                     id,
@@ -97,12 +96,37 @@ export const ingestSessions = (options: IngestOptions) =>
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   })
 
-async function inferPathHarness(path: string, harnesses: HarnessId[]) {
-  if (path.includes(".claude") || path.includes("/projects/")) return [{ harness: "claude-code" as const, path }]
-  if (path.includes(".codex") || path.includes("rollout-")) return [{ harness: "codex" as const, path }]
-  if (path.includes(".pi") || path.includes("/sessions/--")) return [{ harness: "pi" as const, path }]
-  if (harnesses.length === 1) return [{ harness: harnesses[0] as HarnessId, path }]
-  throw new Error("Could not infer harness from --path; pass --harness claude-code|codex|pi")
+function storeId(harness: HarnessId, sourcePath: string, document: AtifDocument): string {
+  const session = document.sessions[0]?.session_id ?? document.trajectories[0]?.record.trajectory_id ?? "session"
+  const digest = createHash("sha256").update(resolve(sourcePath)).digest("hex").slice(0, 10)
+  return `${harness}-${session}-${digest}`
+}
+
+async function discoverPath(path: string, harnesses: HarnessId[], home?: string) {
+  if (harnesses.length === 1) {
+    return discoverSessions(harnesses, { path, home })
+  }
+  const inferred = inferHarnessFromPath(path)
+  if (inferred) return discoverSessions([inferred], { path, home })
+  const found = []
+  for (const harness of harnesses) {
+    try {
+      found.push(...(await discoverSessions([harness], { path, home })))
+    } catch {
+      // Path may not match this harness layout.
+    }
+  }
+  if (found.length === 0) {
+    throw new Error("Could not infer harness from --path; pass --harness claude-code|codex|pi")
+  }
+  return found
+}
+
+function inferHarnessFromPath(path: string): HarnessId | undefined {
+  if (path.includes(".claude") || path.includes("/projects/") || path.includes("claude-code")) return "claude-code"
+  if (path.includes(".codex") || path.includes("rollout-") || path.includes("/codex/")) return "codex"
+  if (path.includes(".pi") || path.includes("/sessions/--") || path.includes("/pi/")) return "pi"
+  return undefined
 }
 
 async function loadDocuments(input: { store?: string; path?: string }): Promise<Array<{ path: string; document: AtifDocument }>> {
@@ -158,25 +182,30 @@ export const exportDataset = (options: {
     try: async () => {
       const docs = await loadDocuments(options)
       const redact = options.redact !== false
-      const chunks: string[] = []
+      const prepared: AtifDocument[] = []
+      const evalChunks: string[] = []
       for (const item of docs) {
         const analysis = analyzeDocument(documentToDetectorView(item.document))
         let document = item.document
-        if (options.format === "atif") {
-          document = {
-            ...document,
-            extensions: [...document.extensions, ...findingsToExtensionRows(analysis.findings)],
-          }
+        let findings = analysis.findings
+        if (redact) {
+          document = redactDocument(document).document
+          findings = redactUnknownValue(findings) as typeof findings
         }
-        if (redact) document = redactDocument(document).document
         if (options.format === "atif") {
-          chunks.push(toNdjson(serializeDocument(document)))
+          prepared.push({
+            ...document,
+            extensions: [...document.extensions, ...findingsToExtensionRows(findings)],
+          })
         } else {
-          const rows = documentToEvalRows(document, analysis.findings)
-          chunks.push(rows.map((row) => JSON.stringify(row)).join("\n") + (rows.length ? "\n" : ""))
+          const rows = documentToEvalRows(document, findings).map((row) => (redact ? redactUnknownValue(row) : row))
+          evalChunks.push(rows.map((row) => JSON.stringify(row)).join("\n") + (rows.length ? "\n" : ""))
         }
       }
-      const text = chunks.join("")
+      const text =
+        options.format === "atif"
+          ? toNdjson(serializeDocument(mergeDocuments(prepared)))
+          : evalChunks.join("")
       if (options.out) {
         await mkdir(join(options.out, ".."), { recursive: true }).catch(() => undefined)
         await writeFile(options.out, text, "utf8")

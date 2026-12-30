@@ -13,7 +13,7 @@ import type { Action, ContentPart, Step, TrajectoryBundle } from "../atif/types.
 import { TRACEKIT_SOURCE_NAMESPACE } from "../atif/types.ts"
 import { asString, isRecord, textFromUnknown } from "../util/json.ts"
 import { readJsonlFile } from "../util/jsonl.ts"
-import { walkFiles } from "./discovery.ts"
+import { resolvePathKind, walkFiles } from "./discovery.ts"
 import type { AdapterOptions, DiscoveredSession, HarnessAdapter, ParseResult } from "./types.ts"
 import { homeDir } from "./types.ts"
 
@@ -38,7 +38,15 @@ export const codexAdapter: HarnessAdapter = {
   id: "codex",
 
   async discover(options) {
-    if (options?.path) return [{ harness: "codex", path: options.path }]
+    if (options?.path) {
+      const kind = await resolvePathKind(options.path)
+      if (kind === "file") return [{ harness: "codex", path: options.path }]
+      if (kind === "directory") {
+        const files = await walkFiles(options.path, (_p, name) => name.endsWith(".jsonl") || name.endsWith(".jsonl.zst"))
+        return files.map((path) => ({ harness: "codex" as const, path }))
+      }
+      throw new Error(`Codex path not found: ${options.path}`)
+    }
     const home = codexHome(options)
     const files = [
       ...(await walkFiles(join(home, "sessions"), (_p, name) => name.startsWith("rollout-") && (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")))),
@@ -70,8 +78,11 @@ export const codexAdapter: HarnessAdapter = {
       current = undefined
     }
 
-    const openAgent = (timestamp?: string): Step => {
-      if (current && current.source === "agent" && current.stop_reason !== "tools") return current
+    const actionsObserved = (step: Step | undefined): boolean =>
+      Boolean(step?.actions?.length) && (step?.actions ?? []).every((action) => (action.output?.length ?? 0) > 0)
+
+    const openAgent = (timestamp?: string, forceNew = false): Step => {
+      if (!forceNew && current && current.source === "agent" && !actionsObserved(current)) return current
       closeCurrent()
       current = {
         step_id: steps.length + 1,
@@ -163,9 +174,11 @@ export const codexAdapter: HarnessAdapter = {
           pendingEventMessages.push({ role, text, timestamp, key })
           if (role === "user") openTurn("user", text, timestamp)
           else {
-            const step = openAgent(timestamp)
+            const reuse = Boolean(current && current.source === "agent" && !actionsObserved(current))
+            const step = openAgent(timestamp, !reuse)
             step.content = [...(step.content ?? []), textPart(text)]
-            step.stop_reason = "completed"
+            if (timestamp) step.end_time = timestamp
+            if (!step.actions?.length) step.stop_reason = "completed"
           }
           continue
         }
@@ -190,15 +203,17 @@ export const codexAdapter: HarnessAdapter = {
         if (role === "user" || role === "developer") {
           openTurn(role === "developer" ? "system" : "user", text, timestamp)
         } else {
-          const step = openAgent(timestamp)
+          const forceNew = Boolean(current && actionsObserved(current))
+          const step = openAgent(timestamp, forceNew)
           if (text) step.content = [...(step.content ?? []), textPart(text)]
+          if (timestamp) step.end_time = timestamp
           if (payload.phase === "final_answer") step.stop_reason = "completed"
         }
         continue
       }
 
       if (itemType === "reasoning") {
-        const step = openAgent(timestamp)
+        const step = openAgent(timestamp, Boolean(current && actionsObserved(current)))
         const summary = Array.isArray(payload.summary)
           ? payload.summary.map((item) => (isRecord(item) ? asString(item.text) ?? "" : "")).filter(Boolean).join("\n")
           : asString(payload.text) ?? ""
@@ -211,7 +226,7 @@ export const codexAdapter: HarnessAdapter = {
       }
 
       if (itemType === "function_call" || itemType === "custom_tool_call") {
-        const step = openAgent(timestamp)
+        const step = openAgent(timestamp, Boolean(current && actionsObserved(current)))
         const actionId = asString(payload.call_id) ?? `call-${line.line}`
         const name = asString(payload.name) ?? "unknown"
         const args = parseJsonArgs(payload.arguments ?? payload.input)

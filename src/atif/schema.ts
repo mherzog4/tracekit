@@ -409,11 +409,29 @@ export const ExtensionRecordSchema = Schema.Struct({
   }),
 })
 
+const EventBranch = Schema.Struct({
+  after_event_id: Schema.optional(NonEmpty),
+  reason: Schema.optional(Schema.String),
+})
+
+const TrajectoryEventSchema = Schema.Struct({
+  event_id: NonEmpty,
+  branch: Schema.optional(EventBranch),
+  seq: Schema.optional(Schema.Number),
+  timestamp: TimestampSchema,
+  response_id: Schema.optional(NonEmpty),
+  session: Schema.optional(JsonObject),
+  trajectory: Schema.optional(JsonObject),
+  step: Schema.optional(JsonObject),
+  action: Schema.optional(JsonObject),
+  extensions: Schema.optional(Extensions),
+})
+
 export const EventRecordSchema = Schema.Struct({
   type: Schema.Literal("event"),
   session_id: Schema.optional(NonEmpty),
   trajectory_id: Schema.optional(NonEmpty),
-  event: JsonObject,
+  event: TrajectoryEventSchema,
 })
 
 export const AtifRecordSchema = Schema.Union(

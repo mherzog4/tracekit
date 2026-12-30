@@ -6,7 +6,7 @@
       "name": "tracekit",
       "dependencies": {
         "@effect/cli": "0.77.2",
-        "@effect/platform": "0.97.2",
+        "@effect/platform": "0.97.4",
         "@effect/platform-node": "0.108.5",
         "effect": "3.22.6",
       },
@@ -24,7 +24,7 @@
 
     "@effect/experimental": ["@effect/experimental@0.61.3", "", { "dependencies": { "uuid": "^11.0.3" }, "peerDependencies": { "@effect/platform": "^0.97.4", "effect": "^3.22.5", "ioredis": "^5", "lmdb": "^3" }, "optionalPeers": ["ioredis", "lmdb"] }, "sha512-GFDqpPFQG73vmYHNRKeW7PC9R+chhuynYw+PwPbzIySfa8d5CCetCw43MGtydWxiE6MGKS7b/uFuYslt56zPFQ=="],
 
-    "@effect/platform": ["@effect/platform@0.97.2", "", { "dependencies": { "find-my-way-ts": "^0.1.6", "msgpackr": "^1.11.10", "multipasta": "^0.2.8" }, "peerDependencies": { "effect": "^3.22.2" } }, "sha512-fof9J+pId374/b1WAt0P1H8QmvulzpHTjS6SUHiG20U/sFjkBUS5vGMy1/XfdTAVKX1IY+Z87dFhi/RFDfgBPQ=="],
+    "@effect/platform": ["@effect/platform@0.97.4", "", { "dependencies": { "find-my-way-ts": "^0.1.6", "msgpackr": "^1.11.10", "multipasta": "^0.2.9" }, "peerDependencies": { "effect": "^3.22.5" } }, "sha512-zJsM7sR3zN33DAzX1BoSnekfjA+lEu8pOiR8lA8UBpxgqalLV5Ym5luRIy5x8TgYj9I1i7tD9vWX49EOb5T8tA=="],
 
     "@effect/platform-node": ["@effect/platform-node@0.108.5", "", { "dependencies": { "@effect/platform-node-shared": "^0.61.3", "mime": "^3.0.0", "undici": "^7.10.0", "ws": "^8.18.2" }, "peerDependencies": { "@effect/cluster": "^0.60.5", "@effect/platform": "^0.97.4", "@effect/rpc": "^0.76.4", "@effect/sql": "^0.52.2", "effect": "^3.22.6" } }, "sha512-0MERKCL7waxicMpCWhoHP+r4f2P+yvo+AmdwErEPgMxcGEZmsQChEOdm0CJDE6MzR8MQ3rC5TsrsBkyvm7IpNg=="],
 

@@ -1,6 +1,17 @@
 import { readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 
+export async function resolvePathKind(path: string): Promise<"file" | "directory" | "missing"> {
+  try {
+    const info = await stat(path)
+    if (info.isDirectory()) return "directory"
+    if (info.isFile()) return "file"
+    return "missing"
+  } catch {
+    return "missing"
+  }
+}
+
 export async function pathExists(path: string): Promise<boolean> {
   try {
     await stat(path)

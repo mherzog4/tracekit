@@ -209,6 +209,22 @@ describe("failure-mode detectors", () => {
     expect(analyzeDocument(doc).findings.some((finding) => finding.detector === "subagent_orphan")).toBe(true)
   })
 
+  test("pi forks are not treated as orphan subagents", () => {
+    const doc: DetectorDocument = {
+      trajectories: [
+        traj({ trajectory_id: "root", steps: [{ step_id: 1, source: "user", text: "hi", compaction: false, actions: [] }] }),
+        traj({
+          trajectory_id: "root#fork-1",
+          parent_trajectory_id: "root",
+          parent_reason: "fork",
+          status: "completed",
+          steps: [{ step_id: 1, source: "user", text: "alt", compaction: false, actions: [] }],
+        }),
+      ],
+    }
+    expect(analyzeDocument(doc).findings.some((finding) => finding.detector === "subagent_orphan")).toBe(false)
+  })
+
   test("human_bailout", () => {
     const doc: DetectorDocument = {
       trajectories: [

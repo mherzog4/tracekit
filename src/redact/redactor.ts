@@ -75,17 +75,29 @@ function safeUsername(): string | undefined {
   }
 }
 
+const SECRET_KEY =
+  /(?:^|[_-])(?:secret|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key|auth|credential|token)(?:[_-]|$)/i
+
 function redactUnknown(value: unknown, options: RedactOptions, stats: RedactStats): unknown {
   if (typeof value === "string") return redactText(value, options, stats)
   if (Array.isArray(value)) return value.map((item) => redactUnknown(item, options, stats))
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {}
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = redactUnknown(child, options, stats)
+      if (SECRET_KEY.test(key) && (typeof child === "string" || typeof child === "number")) {
+        bump(stats, "secret_field", 1)
+        out[key] = "[REDACTED_SECRET]"
+      } else {
+        out[key] = redactUnknown(child, options, stats)
+      }
     }
     return out
   }
   return value
+}
+
+export function redactUnknownValue(value: unknown, options: RedactOptions = {}): unknown {
+  return redactUnknown(value, options, { replacements: 0, rules: {} })
 }
 
 function markRedacted(existing: Record<string, FieldModification> | undefined, field: string, count: number): Record<string, FieldModification> {
@@ -121,25 +133,22 @@ export function redactDocument(doc: AtifDocument, options: RedactOptions = {}): 
     meta: redactUnknown(doc.meta, options, stats) as AtifDocument["meta"],
     sessions: doc.sessions.map((session) => redactUnknown(session, options, stats) as AtifDocument["sessions"][number]),
     trajectories: doc.trajectories.map((bundle) => ({
-      record: {
-        ...bundle.record,
-        trajectory: {
-          ...bundle.record.trajectory,
-          ...(bundle.record.trajectory.environments
-            ? {
-                environments: bundle.record.trajectory.environments.map((env) => ({
-                  ...env,
-                  ...(env.cwd ? { cwd: redactText(env.cwd, options, stats) } : {}),
-                })),
-              }
-            : {}),
-        },
-      },
+      record: redactUnknown(bundle.record, options, stats) as typeof bundle.record,
       steps: bundle.steps.map((record) => ({
         ...record,
         step: {
-          ...record.step,
+          ...(redactUnknown(record.step, options, stats) as typeof record.step),
           ...(record.step.content ? { content: record.step.content.map((part) => redactPart(part, options, stats)) } : {}),
+          ...(record.step.compaction
+            ? {
+                compaction: {
+                  ...record.step.compaction,
+                  ...(record.step.compaction.summary
+                    ? { summary: redactText(record.step.compaction.summary, options, stats) }
+                    : {}),
+                },
+              }
+            : {}),
           ...(record.step.actions
             ? {
                 actions: record.step.actions.map((action) => {

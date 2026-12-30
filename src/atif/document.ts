@@ -274,6 +274,85 @@ export function documentFromBundles(
   }
 }
 
+export function mergeDocuments(docs: AtifDocument[]): AtifDocument {
+  if (docs.length === 0) {
+    return {
+      meta: { schema_version: "ATIF-v2.0", document_type: "trajectories", create_time: nowTimestamp() },
+      sessions: [],
+      trajectories: [],
+      extensions: [],
+    }
+  }
+  if (docs.length === 1) return docs[0] as AtifDocument
+
+  const sessions: AtifDocument["sessions"] = []
+  const trajectories: AtifDocument["trajectories"] = []
+  const extensions: AtifDocument["extensions"] = []
+  const seenSessions = new Set<string>()
+  const seenTrajectories = new Set<string>()
+
+  for (const [index, doc] of docs.entries()) {
+    const sessionRemap = new Map<string, string>()
+    for (const session of doc.sessions) {
+      let session_id = session.session_id
+      if (seenSessions.has(session_id)) session_id = `${session_id}#${index + 1}`
+      sessionRemap.set(session.session_id, session_id)
+      seenSessions.add(session_id)
+      sessions.push({ ...session, session_id })
+    }
+    const trajectoryRemap = new Map<string, string>()
+    for (const bundle of doc.trajectories) {
+      let trajectory_id = bundle.record.trajectory_id
+      if (seenTrajectories.has(trajectory_id)) trajectory_id = `${trajectory_id}#${index + 1}`
+      trajectoryRemap.set(bundle.record.trajectory_id, trajectory_id)
+      seenTrajectories.add(trajectory_id)
+    }
+    for (const bundle of doc.trajectories) {
+      const trajectory_id = trajectoryRemap.get(bundle.record.trajectory_id) ?? bundle.record.trajectory_id
+      const session_id = bundle.record.session_id
+        ? (sessionRemap.get(bundle.record.session_id) ?? bundle.record.session_id)
+        : undefined
+      const parent = bundle.record.trajectory.parent_trajectory_id
+      trajectories.push({
+        record: {
+          ...bundle.record,
+          trajectory_id,
+          ...(session_id ? { session_id } : {}),
+          trajectory: {
+            ...bundle.record.trajectory,
+            ...(parent ? { parent_trajectory_id: trajectoryRemap.get(parent) ?? parent } : {}),
+          },
+        },
+        steps: bundle.steps.map((step) => ({
+          ...step,
+          trajectory_id,
+          ...(session_id ? { session_id } : {}),
+        })),
+      })
+    }
+    for (const extension of doc.extensions) {
+      extensions.push({
+        ...extension,
+        ...(extension.session_id ? { session_id: sessionRemap.get(extension.session_id) ?? extension.session_id } : {}),
+        ...(extension.trajectory_id
+          ? { trajectory_id: trajectoryRemap.get(extension.trajectory_id) ?? extension.trajectory_id }
+          : {}),
+      })
+    }
+  }
+
+  return {
+    meta: {
+      schema_version: "ATIF-v2.0",
+      document_type: "trajectories",
+      create_time: nowTimestamp(),
+    },
+    sessions,
+    trajectories,
+    extensions,
+  }
+}
+
 export function serializeDocument(doc: AtifDocument): unknown[] {
   const rows: unknown[] = [{ type: "meta", meta: doc.meta }]
   for (const session of doc.sessions) rows.push(session)

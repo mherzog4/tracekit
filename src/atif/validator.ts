@@ -94,8 +94,20 @@ function checkCanonical(canonical: CanonicalAction, line: number, path: string, 
       issues.push(issue("CanonicalAction.type is required in trajectories documents", line, path))
     } else if (canonical.type === "mcp_tool") {
       if (!canonical.mcp) issues.push(issue("canonical.type mcp_tool requires canonical.mcp", line, path))
-    } else if (variants.length === 1 && canonical.type !== variants[0]) {
-      issues.push(issue(`CanonicalAction.type ${canonical.type} does not match variant ${variants[0]}`, line, path))
+      if (variants.length > 0) {
+        issues.push(issue("canonical.type mcp_tool must not populate a semantic variant", line, path))
+      }
+    } else if (variants.length !== 1 || canonical.type !== variants[0]) {
+      issues.push(issue(`CanonicalAction.type ${canonical.type} requires a matching ${canonical.type} payload`, line, path))
+    }
+  }
+  if (canonical.multi && Array.isArray(canonical.multi.actions)) {
+    for (const [i, nested] of canonical.multi.actions.entries()) {
+      if (nested && typeof nested === "object") {
+        checkCanonical(nested as CanonicalAction, line, `${path}.multi.actions[${i}]`, trajectories, issues)
+      } else {
+        issues.push(issue("canonical.multi.actions entries must be CanonicalAction objects", line, path))
+      }
     }
   }
 }
@@ -256,6 +268,28 @@ export function validateRecords(records: Array<{ line: number; value: unknown }>
       actionIds.set(decoded.trajectory_id, ids)
       checkMetrics(step.metrics, record.line, "step.metrics", issues)
       bundle.steps.push(decoded as StepRecord)
+      continue
+    }
+
+    if (decoded.type === "event") {
+      const event = decoded.event
+      const payloads = ["session", "trajectory", "step", "action"].filter((key) => event[key] !== undefined)
+      if (payloads.length === 0 && event.branch === undefined) {
+        issues.push(issue("event requires a session, trajectory, step, action, or branch payload", record.line))
+      }
+      if (payloads.length > 1) {
+        issues.push(issue(`event must carry exactly one payload, found [${payloads.join(", ")}]`, record.line))
+      }
+      if (event.session !== undefined) {
+        if (!decoded.session_id) issues.push(issue("session events require session_id", record.line))
+        if (decoded.trajectory_id) issues.push(issue("session events must omit trajectory_id", record.line))
+        if (event.branch !== undefined) issues.push(issue("session events must not carry branch", record.line))
+      } else if (!decoded.trajectory_id) {
+        issues.push(issue("non-session events require trajectory_id", record.line))
+      }
+      if (event.action !== undefined && event.branch !== undefined) {
+        issues.push(issue("action events must not carry branch", record.line))
+      }
       continue
     }
 

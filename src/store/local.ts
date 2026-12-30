@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { AtifDocument } from "../atif/types.ts"
 import { serializeDocument } from "../atif/document.ts"
@@ -25,7 +25,7 @@ export function defaultStoreDir(cwd = process.cwd()): string {
 }
 
 export async function ensureStore(dir: string): Promise<void> {
-  await mkdir(join(dir, "sessions"), { recursive: true })
+  await mkdir(join(dir, "sessions"), { recursive: true, mode: 0o700 })
 }
 
 export async function readIndex(dir: string): Promise<StoreIndex> {
@@ -38,7 +38,9 @@ export async function readIndex(dir: string): Promise<StoreIndex> {
 }
 
 export async function writeIndex(dir: string, index: StoreIndex): Promise<void> {
-  await writeFile(join(dir, "index.json"), JSON.stringify(index, null, 2) + "\n", "utf8")
+  const indexPath = join(dir, "index.json")
+  await writeFile(indexPath, JSON.stringify(index, null, 2) + "\n", { encoding: "utf8", mode: 0o600 })
+  await chmod(indexPath, 0o600)
 }
 
 export async function writeSessionDocument(dir: string, id: string, doc: AtifDocument): Promise<string> {
@@ -49,7 +51,8 @@ export async function writeSessionDocument(dir: string, id: string, doc: AtifDoc
   if (!validation.ok) {
     throw new Error(`Refusing to write invalid ATIF for ${id}: ${validation.issues.map((issue) => issue.message).join("; ")}`)
   }
-  await writeFile(output, text, "utf8")
+  await writeFile(output, text, { encoding: "utf8", mode: 0o600 })
+  await chmod(output, 0o600)
   return output
 }
 
