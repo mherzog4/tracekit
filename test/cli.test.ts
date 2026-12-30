@@ -57,6 +57,9 @@ describe("CLI", () => {
     expect(atif).not.toContain("sk-abcdefghijklmnopqrstuvwxyz");
     expect(atif).not.toContain("/home/alice/");
     expect(atif).toContain("[REDACTED_API_KEY]");
+    const exportedReport = await runCli(["report", "--in", atifOut, "--format", "json"], work);
+    expect(exportedReport.code).toBe(0);
+    expect(JSON.parse(exportedReport.stdout).session_count).toBe(3);
 
     const evalsOut = join(work, "evals.jsonl");
     const evals = await runCli(

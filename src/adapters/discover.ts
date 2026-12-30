@@ -70,31 +70,44 @@ async function discoverFromExplicitPath(
     const related = harness === "claude-code" ? await claudeRelated(path) : [];
     return [{ harness, path, relatedPaths: related }];
   }
-  const nested: DiscoverOptions = { ...options, paths: undefined };
-  if (path.includes(".claude") || (await exists(join(path, "projects")))) {
-    nested.claudeRoot = path.endsWith(".claude") ? path : path;
-    nested.harnesses = ["claude-code"];
-    return discoverSessions(nested);
+  if (await isClaudeRoot(path)) {
+    return discoverClaude(path);
   }
-  if (path.includes(".codex") || (await exists(join(path, "sessions")))) {
-    nested.codexRoot = path.endsWith(".codex") ? path : path;
-    nested.harnesses = ["codex-cli"];
-    return discoverSessions(nested);
+  if (await isCodexRoot(path)) {
+    return discoverCodex(path);
   }
-  if (path.includes(".pi") || (await exists(join(path, "sessions")))) {
-    nested.piRoot = path.endsWith("agent") ? path : path;
-    nested.harnesses = options.harnesses ?? ["pi"];
+  if (await isPiRoot(path)) {
+    return discoverPi(path);
   }
   const files = await walk(path);
   const found: DiscoveredSession[] = [];
   for (const file of files) {
-    const harness = inferHarness(file, options.harnesses);
+    if (!/\.jsonl(?:\.zst)?$/.test(file)) continue;
+    if (file.includes("/subagents/")) continue;
+    const harness = inferHarness(file, options.harnesses) ?? (await sniffHarness(file));
     if (!harness) continue;
-    if (harness === "claude-code" && file.includes("/subagents/")) continue;
+    if (options.harnesses && !options.harnesses.includes(harness)) continue;
     const related = harness === "claude-code" ? await claudeRelated(file) : [];
     found.push({ harness, path: file, relatedPaths: related });
   }
   return found;
+}
+
+async function isClaudeRoot(path: string): Promise<boolean> {
+  return path.endsWith(".claude") || (await exists(join(path, "projects")));
+}
+
+async function isCodexRoot(path: string): Promise<boolean> {
+  if (path.endsWith(".codex")) return true;
+  return (await exists(join(path, "sessions"))) && (await exists(join(path, "archived_sessions")));
+}
+
+async function isPiRoot(path: string): Promise<boolean> {
+  if (path.endsWith("/.pi/agent") || path.endsWith("/.pi")) return true;
+  const sessions = join(path, "sessions");
+  if (!(await exists(sessions))) return false;
+  const entries = await readdir(sessions).catch(() => []);
+  return entries.some((name) => name.startsWith("--"));
 }
 
 async function discoverClaude(root: string): Promise<DiscoveredSession[]> {

@@ -3,7 +3,7 @@ export { parseCodexSession } from "./adapters/codex-cli";
 export { parsePiSession } from "./adapters/pi";
 export { discoverSessions } from "./adapters/discover";
 export { loadDiscoveredSessions, loadOne } from "./adapters/load";
-export { sessionToAtifJsonl } from "./atif/document";
+export { sessionToAtifJsonl, sessionsToAtifJsonl } from "./atif/document";
 export { sessionsFromAtifJsonl } from "./atif/from-atif";
 export { validateAtifJsonl } from "./atif/validator";
 export { DETECTORS, runDetectors } from "./detectors/index";

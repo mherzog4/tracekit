@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { redactText } from "../src/redact/redact";
+import { redactJsonl, redactText } from "../src/redact/redact";
+import { validateAtifJsonl } from "../src/atif/validator";
 
 describe("redactor", () => {
   test("redacts secrets and home paths", () => {
@@ -18,5 +19,39 @@ describe("redactor", () => {
     expect(result.text).not.toContain("/home/alice/");
     expect(result.text).not.toContain("Users\\alice");
     expect(result.hits.length).toBeGreaterThan(0);
+  });
+
+  test("redacts quoted credentials", () => {
+    const result = redactText('PASSWORD="hunter2 secret"');
+    expect(result.text).not.toContain("hunter2 secret");
+    expect(result.text).toContain("[REDACTED_SECRET]");
+  });
+
+  test("redacts JSONL fields without breaking row syntax", () => {
+    const row = JSON.stringify({
+      type: "step",
+      trajectory_id: "t1",
+      step: {
+        step_id: 1,
+        source: "agent",
+        actions: [
+          {
+            action_id: "a1",
+            name: "Grep",
+            arguments: { pattern: "-----BEGIN RSA PRIVATE KEY-----" },
+            output: [
+              {
+                type: "text",
+                text: "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const redacted = redactJsonl(row + "\n").text;
+    expect(() => JSON.parse(redacted.trim())).not.toThrow();
+    expect(redacted).toContain("[REDACTED_PRIVATE_KEY]");
+    expect(redacted).not.toContain("-----END RSA PRIVATE KEY-----");
   });
 });

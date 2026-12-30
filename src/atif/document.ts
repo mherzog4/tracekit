@@ -12,8 +12,47 @@ export function sessionToAtifJsonl(
   findings: Finding[] = [],
   createTime = new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
 ): string {
+  return sessionsToAtifJsonl([{ session, findings }], createTime);
+}
+
+export function sessionsToAtifJsonl(
+  entries: Array<{ session: NormalizedSession; findings?: Finding[] }>,
+  createTime = new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+): string {
   const records: unknown[] = [];
-  const trajectories = orderTrajectories(session.trajectories);
+  const manifestSessions: unknown[] = [];
+  const manifestTrajectories: unknown[] = [];
+
+  for (const entry of entries) {
+    const trajectories = orderTrajectories(entry.session.trajectories);
+    manifestSessions.push({
+      type: "session",
+      session_id: entry.session.sessionId,
+      session: {
+        start_time: trajectories[0]?.startTime,
+        end_time: trajectories[trajectories.length - 1]?.endTime,
+      },
+    });
+    for (const trajectory of trajectories) {
+      manifestTrajectories.push({
+        type: "trajectory",
+        session_id: entry.session.sessionId,
+        trajectory_id: trajectory.trajectoryId,
+        trajectory: {
+          agent: {
+            name: trajectory.agentName ?? entry.session.harness,
+            ...(trajectory.model ? { model: { name: trajectory.model } } : {}),
+          },
+          status: trajectory.status,
+          step_count: trajectory.steps.length,
+          first_step_id: trajectory.steps[0]?.stepId ?? 1,
+          start_time: trajectory.startTime,
+          end_time: trajectory.endTime,
+        },
+      });
+    }
+  }
+
   records.push({
     type: "meta",
     meta: {
@@ -21,75 +60,66 @@ export function sessionToAtifJsonl(
       document_type: ATIF_DOCUMENT_TYPE_TRAJECTORIES,
       create_time: createTime,
       manifest: {
-        trajectories: trajectories.map((trajectory) => ({
-          type: "trajectory",
-          session_id: session.sessionId,
-          trajectory_id: trajectory.trajectoryId,
-          trajectory: {
-            agent: {
-              name: trajectory.agentName ?? session.harness,
-              ...(trajectory.model ? { model: { name: trajectory.model } } : {}),
-            },
-            status: trajectory.status,
-            step_count: trajectory.steps.length,
-            first_step_id: trajectory.steps[0]?.stepId ?? 1,
-            start_time: trajectory.startTime,
-            end_time: trajectory.endTime,
-          },
-        })),
+        sessions: manifestSessions,
+        trajectories: manifestTrajectories,
       },
     },
   });
 
-  records.push({
-    type: "session",
-    session_id: session.sessionId,
-    session: {
-      start_time: trajectories[0]?.startTime,
-      end_time: trajectories[trajectories.length - 1]?.endTime,
-      extensions: {
-        [TRACEKIT_SESSION_NAMESPACE]: {
-          harness: session.harness,
-          source_path: session.sourcePath,
-          cwd: session.cwd,
-        },
-      },
-    },
-  });
-
-  for (const trajectory of trajectories) {
-    records.push(trajectoryRecord(session, trajectory, trajectories));
-    for (const step of trajectory.steps) {
-      records.push({
-        type: "step",
-        session_id: session.sessionId,
-        trajectory_id: trajectory.trajectoryId,
-        step: stepRecord(step, trajectory),
-      });
-    }
-  }
-
-  if (findings.length > 0) {
+  for (const entry of entries) {
+    const session = entry.session;
+    const findings = entry.findings ?? [];
+    const trajectories = orderTrajectories(session.trajectories);
     records.push({
-      type: "extension",
+      type: "session",
       session_id: session.sessionId,
-      extension: {
-        namespace: TRACEKIT_FAILURES_NAMESPACE,
-        data: {
-          findings: findings.map((finding) => ({
-            id: finding.id,
-            detector: finding.detector,
-            severity: finding.severity,
-            trajectory_id: finding.trajectoryId,
-            step_ids: finding.stepIds,
-            action_ids: finding.actionIds,
-            evidence: finding.evidence,
-            cluster_key: finding.clusterKey,
-            details: finding.details,
-          })),
+      session: {
+        start_time: trajectories[0]?.startTime,
+        end_time: trajectories[trajectories.length - 1]?.endTime,
+        extensions: {
+          [TRACEKIT_SESSION_NAMESPACE]: {
+            harness: session.harness,
+            source_path: session.sourcePath,
+            cwd: session.cwd,
+          },
         },
       },
     });
+
+    for (const trajectory of trajectories) {
+      records.push(trajectoryRecord(session, trajectory, trajectories));
+      for (const step of trajectory.steps) {
+        records.push({
+          type: "step",
+          session_id: session.sessionId,
+          trajectory_id: trajectory.trajectoryId,
+          step: stepRecord(step, trajectory),
+        });
+      }
+    }
+
+    if (findings.length > 0) {
+      records.push({
+        type: "extension",
+        session_id: session.sessionId,
+        extension: {
+          namespace: TRACEKIT_FAILURES_NAMESPACE,
+          data: {
+            findings: findings.map((finding) => ({
+              id: finding.id,
+              detector: finding.detector,
+              severity: finding.severity,
+              trajectory_id: finding.trajectoryId,
+              step_ids: finding.stepIds,
+              action_ids: finding.actionIds,
+              evidence: finding.evidence,
+              cluster_key: finding.clusterKey,
+              details: finding.details,
+            })),
+          },
+        },
+      });
+    }
   }
 
   return records.map((record) => JSON.stringify(record)).join("\n") + "\n";

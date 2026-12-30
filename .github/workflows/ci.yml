@@ -27,8 +27,12 @@ jobs:
         run: bun test
       - name: Build Node CLI bundle
         run: bun run build:node
+      - name: Build Node library bundle
+        run: bun run build:lib
       - name: Smoke Node CLI
         run: node dist/cli.js --help
+      - name: Smoke Node library import
+        run: node --input-type=module -e "import { validateAtifJsonl } from './dist/index.js'; if (typeof validateAtifJsonl !== 'function') process.exit(1)"
       - name: Build standalone binary
         run: bun run build:bin
       - name: Smoke standalone binary

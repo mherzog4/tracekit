@@ -2,7 +2,7 @@ import { Command, Options } from "@effect/cli";
 import { FileSystem } from "@effect/platform";
 import { Console, Effect, Option } from "effect";
 import { loadDiscoveredSessions } from "../adapters/load";
-import { sessionToAtifJsonl } from "../atif/document";
+import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../atif/document";
 import { sessionsFromAtifJsonl } from "../atif/from-atif";
 import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
@@ -10,7 +10,7 @@ import { sessionsToEvalJsonl } from "../export/evals";
 import type { HarnessName, NormalizedSession } from "../model/types";
 import { redactJsonl } from "../redact/redact";
 import { buildReport, renderMarkdown } from "../report/report";
-import { readStore, writeStore } from "../store/store";
+import { readStore, uniqueSessions, writeStore } from "../store/store";
 
 const harnessOption = Options.choice("harness", ["claude-code", "codex-cli", "pi"] as const).pipe(
   Options.optional,
@@ -28,7 +28,7 @@ export const ingestCommand = Command.make(
   },
   ({ harness, path, out }) =>
     Effect.gen(function* () {
-      const sessions = yield* Effect.tryPromise({
+      const discovered = yield* Effect.tryPromise({
         try: () =>
           loadDiscoveredSessions({
             harnesses: Option.isSome(harness) ? [harness.value as HarnessName] : undefined,
@@ -36,6 +36,7 @@ export const ingestCommand = Command.make(
           }),
         catch: (error) => new Error(`ingest failed: ${String(error)}`),
       });
+      const sessions = uniqueSessions(discovered);
       const files = new Map<string, string>();
       for (const session of sessions) {
         const jsonl = sessionToAtifJsonl(session, runDetectors(session));
@@ -102,14 +103,28 @@ export const exportCommand = Command.make(
       const shouldRedact = !noRedact;
       let body = "";
       if (format === "atif") {
-        body = sessions
-          .map((session) => sessionToAtifJsonl(session, runDetectors(session)))
-          .join("");
+        body = sessionsToAtifJsonl(
+          sessions.map((session) => ({ session, findings: runDetectors(session) })),
+        );
+        const validated = validateAtifJsonl(body, { strict: true });
+        if (!validated.ok) {
+          return yield* Effect.fail(
+            new Error(`ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`),
+          );
+        }
       } else {
         body = sessionsToEvalJsonl(sessions);
       }
       if (shouldRedact) {
         body = redactJsonl(body).text;
+      }
+      if (format === "atif") {
+        const validated = validateAtifJsonl(body, { strict: true });
+        if (!validated.ok) {
+          return yield* Effect.fail(
+            new Error(`redacted ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`),
+          );
+        }
       }
       if (Option.isSome(out)) {
         yield* fs.writeFileString(out.value, body);

@@ -19,6 +19,11 @@ export function sessionsFromAtifJsonl(text: string, sourcePath = "memory"): Norm
       `invalid ATIF document${first ? ` at line ${first.line}: ${first.message}` : ""}`,
     );
   }
+  if (validated.documentType === "events") {
+    throw new Error(
+      "ATIF events documents are not supported for report/export in v1; consolidate to a trajectories document first",
+    );
+  }
   return sessionsFromRecords(validated.records, sourcePath);
 }
 

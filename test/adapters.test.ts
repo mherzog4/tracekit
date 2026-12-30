@@ -68,6 +68,25 @@ describe("Codex CLI adapter", () => {
     const atif = sessionToAtifJsonl(session);
     expect(validateAtifJsonl(atif, { strict: true }).ok).toBe(true);
   });
+
+  test("keeps repeated identical Codex turns and sums later model-call tokens", () => {
+    const text = [
+      '{"timestamp":"2026-10-30T11:00:00Z","type":"session_meta","payload":{"id":"cx-repeat","cwd":"/tmp/demo-app","source":"cli"}}',
+      '{"timestamp":"2026-10-30T11:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Run cargo test"}]}}',
+      '{"timestamp":"2026-10-30T11:00:02Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\\"cmd\\":\\"cargo test\\"}","call_id":"call_1"}}',
+      '{"timestamp":"2026-10-30T11:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":15000,"cached_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":0}}}}',
+      '{"timestamp":"2026-10-30T11:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Process exited with code 0"}}',
+      '{"timestamp":"2026-10-30T11:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Tests passed."}]}}',
+      '{"timestamp":"2026-10-30T11:00:06Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10000,"cached_input_tokens":0,"output_tokens":10,"reasoning_output_tokens":0}}}}',
+      '{"timestamp":"2026-10-30T11:00:07Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Run cargo test"}]}}',
+      '{"timestamp":"2026-10-30T11:00:08Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Tests passed."}]}}',
+    ].join("\n");
+    const session = parseCodexSession({ path: "repeat.jsonl", text });
+    const root = session.trajectories[0]!;
+    expect(root.steps.filter((step) => step.source === "user")).toHaveLength(2);
+    const tokens = root.steps.reduce((sum, step) => sum + (step.metrics?.inputTokens ?? 0), 0);
+    expect(tokens).toBe(25000);
+  });
 });
 
 describe("pi adapter", () => {

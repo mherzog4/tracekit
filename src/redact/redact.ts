@@ -23,7 +23,7 @@ const RULES: Array<{ code: string; pattern: RegExp; replace: string | ((match: s
   {
     code: "env_secret",
     pattern:
-      /\b([A-Z0-9_]*(?:API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY)[A-Z0-9_]*)\s*[=:]\s*([^\s"'\\]+)/gi,
+      /\b([A-Z0-9_]*(?:API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY)[A-Z0-9_]*)\s*[=:]\s*(?:"([^"]*)"|'([^']*)'|([^\s"'\\]+))/gi,
     replace: "$1=[REDACTED_SECRET]",
   },
   {
@@ -51,9 +51,55 @@ export function redactText(input: string): RedactionResult {
 }
 
 export function redactJsonl(input: string): RedactionResult {
-  return redactText(input);
+  const hits: RedactionHit[] = [];
+  const lines = input.split(/\r?\n/);
+  const out: string[] = [];
+  for (const line of lines) {
+    if (line.trim() === "") {
+      out.push(line);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      const redacted = redactUnknown(parsed, hits);
+      out.push(JSON.stringify(redacted));
+    } catch {
+      const result = redactText(line);
+      mergeHits(hits, result.hits);
+      out.push(result.text);
+    }
+  }
+  const text = out.join("\n");
+  return { text: text.endsWith("\n") || input.endsWith("\n") ? text.replace(/\n*$/, "\n") : text, hits };
 }
 
 export function redactValue<T>(value: T): T {
-  return JSON.parse(redactText(JSON.stringify(value)).text) as T;
+  return redactUnknown(value, []) as T;
+}
+
+function redactUnknown(value: unknown, hits: RedactionHit[]): unknown {
+  if (typeof value === "string") {
+    const result = redactText(value);
+    mergeHits(hits, result.hits);
+    return result.text;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactUnknown(item, hits));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      out[key] = redactUnknown(child, hits);
+    }
+    return out;
+  }
+  return value;
+}
+
+function mergeHits(target: RedactionHit[], incoming: RedactionHit[]): void {
+  for (const hit of incoming) {
+    const existing = target.find((item) => item.code === hit.code);
+    if (existing) existing.count += hit.count;
+    else target.push({ ...hit });
+  }
 }

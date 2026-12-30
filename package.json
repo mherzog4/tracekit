@@ -7,6 +7,14 @@
   "bin": {
     "tracekit": "./dist/cli.js"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
   "files": [
     "dist",
     "README.md",
@@ -21,9 +29,10 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build:node": "bun build src/cli.ts --target=node --outfile=dist/cli.js --banner='#!/usr/bin/env node'",
+    "build:lib": "bun build src/index.ts --target=node --outfile=dist/index.js && tsc -p tsconfig.build.json",
     "build:bin": "bun build --compile src/cli.ts --outfile=dist/tracekit",
-    "build": "bun run build:node && bun run build:bin",
-    "prepublishOnly": "bun run typecheck && bun test && bun run build:node"
+    "build": "bun run build:node && bun run build:lib && bun run build:bin",
+    "prepublishOnly": "bun run typecheck && bun test && bun run build:node && bun run build:lib"
   },
   "dependencies": {
     "@effect/cli": "0.77.2",

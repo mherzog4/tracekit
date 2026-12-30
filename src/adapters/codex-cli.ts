@@ -26,10 +26,13 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
   const steps: NormalizedStep[] = [];
   let current: NormalizedStep | undefined;
   let stepId = 0;
-  const seenUser = new Set<string>();
-  const seenAgent = new Set<string>();
   const actions = new Map<string, ReturnType<typeof fillAction>>();
   let model: string | undefined;
+  const hasResponseMessages = records.some((record) => {
+    if (asString(record["type"]) !== "response_item") return false;
+    const payload = asRecord(record["payload"]);
+    return asString(payload?.["type"]) === "message";
+  });
 
   const open = (sourceKind: NormalizedStep["source"], timestamp?: string): NormalizedStep => {
     stepId += 1;
@@ -68,9 +71,8 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
     if (type === "event_msg") {
       const eventType = asString(payload["type"]);
       if (eventType === "user_message") {
+        if (hasResponseMessages) continue;
         const text = asString(payload["message"]) ?? "";
-        if (seenUser.has(text)) continue;
-        seenUser.add(text);
         current = undefined;
         const step = open("user", timestamp);
         step.text = text;
@@ -78,9 +80,8 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
         continue;
       }
       if (eventType === "agent_message") {
+        if (hasResponseMessages) continue;
         const text = asString(payload["message"]) ?? "";
-        if (seenAgent.has(text)) continue;
-        seenAgent.add(text);
         if (!current || current.source !== "agent") current = open("agent", timestamp);
         current.text = current.text ? `${current.text}\n${text}` : text;
         current.endTime = timestamp ?? current.endTime;
@@ -88,10 +89,7 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
       }
       if (eventType === "token_count") {
         const metrics = metricsFromCodex(asRecord(asRecord(payload["info"])?.["last_token_usage"]));
-        if (metrics) {
-          if (!current || current.source !== "agent") current = open("agent", timestamp);
-          current.metrics = metrics;
-        }
+        if (metrics) attachMetrics(metrics);
         continue;
       }
       continue;
@@ -99,10 +97,7 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
 
     if (type === "token_usage_record") {
       const metrics = metricsFromCodex(asRecord(payload["usage"]));
-      if (metrics) {
-        if (!current || current.source !== "agent") current = open("agent", timestamp);
-        current.metrics = metrics;
-      }
+      if (metrics) attachMetrics(metrics);
       continue;
     }
 
@@ -113,15 +108,11 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
       const role = asString(payload["role"]);
       const text = contentItemsToText(payload["content"]);
       if (role === "user") {
-        if (text && seenUser.has(text)) continue;
-        if (text) seenUser.add(text);
         current = undefined;
         const step = open("user", timestamp);
         step.text = text;
         current = undefined;
       } else if (role === "assistant") {
-        if (text && seenAgent.has(text)) continue;
-        if (text) seenAgent.add(text);
         if (!current || current.source !== "agent") current = open("agent", timestamp);
         current.text = current.text ? `${current.text}\n${text}` : text;
         current.endTime = timestamp ?? current.endTime;
@@ -178,7 +169,22 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
         if (exit) existing.exitCode = Number(exit[1]);
       }
       if (current) current.endTime = timestamp ?? current.endTime;
+      current = undefined;
     }
+  }
+
+  function attachMetrics(metrics: Metrics): void {
+    if (current?.source === "agent") {
+      current.metrics = metrics;
+      return;
+    }
+    const lastAgent = [...steps].reverse().find((step) => step.source === "agent");
+    if (lastAgent) {
+      lastAgent.metrics = metrics;
+      return;
+    }
+    const step = open("agent");
+    step.metrics = metrics;
   }
 
   const trajectory: NormalizedTrajectory = {
