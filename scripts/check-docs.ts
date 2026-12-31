@@ -22,6 +22,7 @@ const REQUIRED_FILES = [
   "PRIVACY.md",
   "docs/harbor-atif-v2-ecosystem-listing.md",
   "docs/adapters/cursor-and-devin.md",
+  "docs/hooks.md",
   ".github/PULL_REQUEST_TEMPLATE.md",
   ".github/ISSUE_TEMPLATE/bug_report.yml",
   ".github/ISSUE_TEMPLATE/detector_proposal.yml",
@@ -64,6 +65,7 @@ export async function checkDocs(root = ROOT): Promise<DocsCheckResult> {
   const security = readFileSync(join(root, "SECURITY.md"), "utf8");
   const harbor = readFileSync(join(root, "docs/harbor-atif-v2-ecosystem-listing.md"), "utf8");
   const adapters = readFileSync(join(root, "docs/adapters/cursor-and-devin.md"), "utf8");
+  const hooks = readFileSync(join(root, "docs/hooks.md"), "utf8");
   const prTemplate = readFileSync(join(root, ".github/PULL_REQUEST_TEMPLATE.md"), "utf8");
 
   checkReadme(readme, issues);
@@ -71,6 +73,7 @@ export async function checkDocs(root = ROOT): Promise<DocsCheckResult> {
   checkSecurity(security, issues);
   checkHarbor(harbor, issues);
   checkAdapterDocs(adapters, issues);
+  checkHooks(hooks, issues);
   checkTemplates(root, prTemplate, issues);
   await checkDemoOutput(root, readme, issues);
   await checkDocumentedCommands(root, issues);
@@ -89,6 +92,8 @@ function checkReadme(readme: string, issues: DocsIssue[]): void {
     "CLI reference",
     "docs/adapters/cursor-and-devin.md",
     "--harness cursor",
+    "tracekit hook",
+    "docs/hooks.md",
   ];
   for (const snippet of requiredSnippets) {
     if (!readme.toLowerCase().includes(snippet.toLowerCase())) {
@@ -197,6 +202,24 @@ function checkHarbor(harbor: string, issues: DocsIssue[]): void {
   }
 }
 
+function checkHooks(hooks: string, issues: DocsIssue[]): void {
+  for (const snippet of [
+    "tracekit hook install",
+    "tracekit hook uninstall",
+    "stop_hook_active",
+    "fail open",
+    "claude-code",
+    "codex",
+    "herdr",
+    "pi",
+    "never send session data over the network",
+  ]) {
+    if (!hooks.toLowerCase().includes(snippet.toLowerCase())) {
+      issues.push({ file: "docs/hooks.md", message: `missing required text: ${snippet}` });
+    }
+  }
+}
+
 function checkTemplates(root: string, prTemplate: string, issues: DocsIssue[]): void {
   for (const snippet of ["anonymized", "No real session data", "Docs"]) {
     if (!prTemplate.includes(snippet)) {
@@ -295,7 +318,7 @@ async function checkDocumentedCommands(root: string, issues: DocsIssue[]): Promi
     return;
   }
   const helpText = stripAnsi(help.stdout + help.stderr);
-  for (const command of ["ingest", "report", "export", "validate"]) {
+  for (const command of ["ingest", "report", "export", "validate", "hook"]) {
     if (!helpText.includes(command)) {
       issues.push({ file: "README.md", message: `CLI help is missing command ${command}` });
     }

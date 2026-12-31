@@ -4,6 +4,7 @@ import { sessionsFromAtifJsonl } from "../atif/from-atif";
 import { missingStoreError, storeCorruptError } from "../cli/errors";
 import { DETECTOR_SET_VERSION, runDetectors } from "../detectors/index";
 import type { Finding, NormalizedSession } from "../model/types";
+import { sourceStillPresent } from "../adapters/opencode";
 import { fingerprintFile, type SourceFingerprint } from "./fingerprint";
 import { searchDocsForSession, ftsQuery, type SearchDocKind } from "./search-docs";
 import { openSqlite, type SqliteDatabase } from "./sqlite";
@@ -303,7 +304,7 @@ export async function findDeletedSessions(
     const paths = sessionSources.length > 0 ? sessionSources.map((source) => source.path) : [item.session.sourcePath];
     const stillPresent = [];
     for (const path of paths) {
-      if (await fingerprintFile(path)) stillPresent.push(path);
+      if (await sourceStillPresent(path)) stillPresent.push(path);
     }
     if (stillPresent.length === 0) {
       deleted.push({

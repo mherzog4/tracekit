@@ -11,7 +11,7 @@ bun src/cli.ts report --in .tracekit --format table
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
 ```
 
-`--harness cursor` or `--harness devin` without `--path` scans the stable local locations below. Default `tracekit ingest` still discovers Claude Code, Codex CLI, and pi only, so a machine with Cursor installed does not mix those sessions into an unfiltered run.
+`--harness cursor` or `--harness devin` without `--path` scans the stable local locations below. Default `tracekit ingest` still discovers Claude Code, Codex CLI, pi, and opencode only, so a machine with Cursor installed does not mix those sessions into an unfiltered run. Both harnesses are registered in `src/adapters/registry.ts`, so `ingest`, `report`, `export`, `atlas`, `search`, and `hook` accept them.
 
 ## Cursor
 

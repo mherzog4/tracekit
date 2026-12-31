@@ -6,6 +6,7 @@ import { joinCodexSessions, parseCodexSession } from "./codex-cli";
 import { parseCursorSession } from "./cursor";
 import { parseDevinSession } from "./devin";
 import { discoverSessions, readSessionText, type DiscoverOptions, type DiscoveredSession } from "./discover";
+import { loadOpencodeSession } from "./opencode";
 import { linkPiParentSessions, parsePiSession } from "./pi";
 
 export interface LoadFailure {
@@ -91,6 +92,9 @@ export async function loadOne(
   path: string,
   relatedPaths: string[] = [],
 ): Promise<NormalizedSession> {
+  if (harness === "opencode") {
+    return loadOpencodeSession(path);
+  }
   const text = await readSessionText(path);
   if (harness === "claude-code") {
     const subagents = [];

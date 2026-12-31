@@ -1,0 +1,21 @@
+{
+  "id": "msg_oc_compact_asst",
+  "sessionID": "ses_oc_json",
+  "role": "assistant",
+  "time": { "created": 1793354431000, "completed": 1793354434000 },
+  "parentID": "msg_oc_compact_user",
+  "modelID": "claude-sonnet-4-5",
+  "providerID": "anthropic",
+  "mode": "compaction",
+  "agent": "compaction",
+  "path": { "cwd": "/tmp/demo-app", "root": "/tmp/demo-app" },
+  "summary": true,
+  "cost": 0.001,
+  "tokens": {
+    "input": 800,
+    "output": 30,
+    "reasoning": 0,
+    "cache": { "read": 0, "write": 0 }
+  },
+  "finish": "stop"
+}

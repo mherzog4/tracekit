@@ -1,0 +1,16 @@
+{
+  "id": "prt_oc_task",
+  "sessionID": "ses_oc_json",
+  "messageID": "msg_oc_asst",
+  "type": "tool",
+  "callID": "call_oc_task",
+  "tool": "task",
+  "state": {
+    "status": "completed",
+    "input": { "prompt": "Find the auth test", "description": "helper" },
+    "output": "child ses_oc_child finished",
+    "title": "Task",
+    "metadata": { "sessionId": "ses_oc_child" },
+    "time": { "start": 1793354405500, "end": 1793354407000 }
+  }
+}

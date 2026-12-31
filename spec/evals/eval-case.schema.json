@@ -25,7 +25,7 @@
     "kind": { "enum": ["failure", "success"] },
     "session_id": { "type": "string", "minLength": 1 },
     "trajectory_id": { "type": "string", "minLength": 1 },
-    "harness": { "enum": ["claude-code", "codex-cli", "pi", "cursor", "devin", "unknown"] },
+    "harness": { "enum": ["claude-code", "codex-cli", "pi", "opencode", "cursor", "devin", "unknown"] },
     "cwd": { "type": "string" },
     "instruction": { "type": "string" },
     "failure": { "$ref": "#/$defs/failure" },

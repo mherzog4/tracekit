@@ -1,4 +1,5 @@
 import { fillAction } from "../adapters/canonical-fill";
+import { inferRegisteredHarness } from "../adapters/registry";
 import type {
   HarnessName,
   Metrics,
@@ -330,25 +331,7 @@ function sessionExtension(
 }
 
 export function inferHarness(value: unknown): HarnessName | undefined {
-  if (
-    value === "claude-code" ||
-    value === "codex-cli" ||
-    value === "pi" ||
-    value === "cursor" ||
-    value === "devin" ||
-    value === "unknown"
-  ) {
-    return value;
-  }
-  if (value === "codex") return "codex-cli";
-  if (typeof value !== "string") return undefined;
-  const lower = value.toLowerCase();
-  if (lower === "claude-code" || lower === "claude" || lower.startsWith("claude-")) return "claude-code";
-  if (lower === "codex-cli" || lower === "codex" || lower.startsWith("codex-")) return "codex-cli";
-  if (lower === "pi") return "pi";
-  if (lower === "cursor" || lower.startsWith("cursor-") || lower === "composer") return "cursor";
-  if (lower === "devin" || lower.startsWith("devin-")) return "devin";
-  return undefined;
+  return inferRegisteredHarness(value);
 }
 
 function sniffDocumentType(text: string): "events" | "trajectories" | undefined {
