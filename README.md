@@ -61,8 +61,8 @@ native sessions  →  harness adapters  →  normalized trajectories
 | Harness | Default location |
 | --- | --- |
 | Claude Code | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` plus `<uuid>/subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` overrides the root) |
-| Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and `.jsonl.zst`, plus `~/.codex/archived_sessions/` (`CODEX_HOME` overrides the root) |
-| pi | `~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl` |
+| Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and `.jsonl.zst`, plus `~/.codex/archived_sessions/` (`CODEX_HOME` overrides the root). `.jsonl.zst` uses native `zlib` zstd when available (Node 22.15+) and a bundled decoder on earlier Node 22 and Bun |
+| pi | `~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl`. Session trees v2 and v3 are supported; in-file branches become fork trajectories with stable leaf ids |
 
 ## ATIF v2.0
 

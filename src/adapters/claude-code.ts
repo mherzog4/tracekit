@@ -4,6 +4,7 @@ import type {
   NormalizedSession,
   NormalizedStep,
   NormalizedTrajectory,
+  SessionDiagnostics,
 } from "../model/types";
 import { fillAction } from "./canonical-fill";
 import { asArray, asBoolean, asNumber, asRecord, asString, parseJsonl } from "./jsonl";
@@ -18,27 +19,64 @@ interface ClaudeLine {
   type?: string;
   uuid?: string;
   parentUuid?: string | null;
+  logicalParentUuid?: string | null;
   sessionId?: string;
   timestamp?: string;
   cwd?: string;
   version?: string;
   isSidechain?: boolean;
+  isCompactSummary?: boolean;
+  isMeta?: boolean;
+  isApiErrorMessage?: boolean;
+  agentId?: string;
+  subtype?: string;
+  content?: unknown;
   message?: Record<string, unknown>;
-  toolUseResult?: Record<string, unknown>;
+  toolUseResult?: unknown;
+  compactMetadata?: Record<string, unknown>;
+  summary?: string;
+  leafUuid?: string;
 }
+
+interface FoldResult {
+  trajectory: NormalizedTrajectory;
+  diagnostics: SessionDiagnostics;
+}
+
+const INTERRUPT_RE = /\[Request interrupted by user(?: for tool use)?\]/i;
 
 export function parseClaudeCodeSession(input: ClaudeParseInput): NormalizedSession {
   const parsed = parseJsonl(input.sessionText, { tolerateTornFinalLine: true });
-  const lines = parsed.records.map((record) => asRecord(record) as ClaudeLine | undefined).filter(Boolean) as ClaudeLine[];
-  const sessionId =
-    lines.find((line) => line.sessionId)?.sessionId ??
-    basenameId(input.sessionPath);
+  const rawLines = parsed.records
+    .map((record) => asRecord(record) as ClaudeLine | undefined)
+    .filter(Boolean) as ClaudeLine[];
+  const lines = dedupeByUuid(rawLines);
+  const sessionId = lines.find((line) => line.sessionId)?.sessionId ?? basenameId(input.sessionPath);
   const cwd = lines.find((line) => line.cwd)?.cwd;
   const version = lines.find((line) => line.version)?.version;
   const model = firstModel(lines);
 
-  const root = foldClaudeLines({
-    lines,
+  const diagnostics: SessionDiagnostics = {
+    tornFinalLine: parsed.tornFinalLine,
+    skippedBlank: parsed.skippedBlank,
+    skippedMalformed: parsed.skippedMalformed,
+    warnings: [],
+  };
+  if (parsed.tornFinalLine) {
+    diagnostics.warnings.push(`torn final line in ${input.sessionPath}`);
+  }
+  if (parsed.skippedMalformed > 0) {
+    diagnostics.warnings.push(
+      `${parsed.skippedMalformed} malformed line(s) skipped in ${input.sessionPath}`,
+    );
+  }
+
+  const mainLines = lines.filter((line) => !line.isSidechain);
+  const inlineSidechains = groupInlineSidechains(lines.filter((line) => line.isSidechain));
+
+  const branches = splitBranches(mainLines);
+  const rootFold = foldClaudeLines({
+    lines: branches.trunk,
     sessionId,
     trajectoryId: sessionId,
     harnessCwd: cwd,
@@ -46,51 +84,89 @@ export function parseClaudeCodeSession(input: ClaudeParseInput): NormalizedSessi
     model,
     version,
   });
-
+  const root = rootFold.trajectory;
   const trajectories: NormalizedTrajectory[] = [root];
-  const spawnByAgent = new Map<string, { actionId: string; stepId: number }>();
-  for (const step of root.steps) {
-    for (const action of step.actions) {
-      if (action.childTrajectoryId) {
-        spawnByAgent.set(action.childTrajectoryId, { actionId: action.actionId, stepId: step.stepId });
-      }
-    }
+
+  for (const fork of branches.forks) {
+    const child = foldClaudeLines({
+      lines: fork.lines,
+      sessionId,
+      trajectoryId: `${sessionId}#fork-${fork.leafId}`,
+      harnessCwd: cwd,
+      sourcePath: input.sessionPath,
+      model,
+      version,
+    }).trajectory;
+    child.parentTrajectoryId = sessionId;
+    child.parentReason = "fork";
+    child.parentStepId = stepIdForUuid(root, fork.branchUuid) ?? Math.max(1, root.steps.length);
+    markCopiedPrefix(child, root);
+    trajectories.push(child);
+    root.childTrajectoryIds = [...(root.childTrajectoryIds ?? []), child.trajectoryId];
   }
 
-  for (const sub of input.subagents ?? []) {
-    const subParsed = parseJsonl(sub.text, { tolerateTornFinalLine: true });
-    const subLines = subParsed.records
-      .map((record) => asRecord(record) as ClaudeLine | undefined)
-      .filter(Boolean) as ClaudeLine[];
-    const agentId = agentIdFromPath(sub.path);
-    const meta = sub.metaText ? asRecord(safeJson(sub.metaText)) : undefined;
-    const childId = `${sessionId}/subagent/${agentId}`;
-    const child = foldClaudeLines({
-      lines: subLines,
+  const children = [
+    ...inlineSidechains.map((group) => ({
+      path: `${input.sessionPath}#sidechain-${group.agentId}`,
+      text: "",
+      lines: group.lines,
+      meta: undefined as Record<string, unknown> | undefined,
+      agentId: group.agentId,
+    })),
+    ...(input.subagents ?? []).map((sub) => {
+      const subParsed = parseJsonl(sub.text, { tolerateTornFinalLine: true });
+      if (subParsed.tornFinalLine) diagnostics.tornFinalLine = true;
+      diagnostics.skippedBlank += subParsed.skippedBlank;
+      diagnostics.skippedMalformed += subParsed.skippedMalformed;
+      if (subParsed.tornFinalLine) diagnostics.warnings.push(`torn final line in ${sub.path}`);
+      if (subParsed.skippedMalformed > 0) {
+        diagnostics.warnings.push(`${subParsed.skippedMalformed} malformed line(s) skipped in ${sub.path}`);
+      }
+      const subLines = dedupeByUuid(
+        subParsed.records.map((record) => asRecord(record) as ClaudeLine | undefined).filter(Boolean) as ClaudeLine[],
+      );
+      return {
+        path: sub.path,
+        text: sub.text,
+        lines: subLines,
+        meta: sub.metaText ? asRecord(safeJson(sub.metaText)) : undefined,
+        agentId: agentIdFromPath(sub.path),
+      };
+    }),
+  ];
+
+  const byAgent = new Map<string, NormalizedTrajectory>();
+  for (const child of children) {
+    const parentAgentId = asString(child.meta?.["parentAgentId"]);
+    const parentTrajectoryId = parentAgentId ? `${sessionId}/subagent/${parentAgentId}` : sessionId;
+    const childId = `${sessionId}/subagent/${child.agentId}`;
+    const folded = foldClaudeLines({
+      lines: child.lines,
       sessionId,
       trajectoryId: childId,
       harnessCwd: cwd,
-      sourcePath: sub.path,
-      model: asString(meta?.["model"]) ?? model,
+      sourcePath: child.path,
+      model: asString(child.meta?.["model"]) ?? model,
       version,
-    });
-    child.parentTrajectoryId = sessionId;
-    child.parentReason = "subagent";
-    const spawn = spawnByAgent.get(agentId) ?? spawnByAgent.get(childId);
-    if (spawn) child.parentStepId = spawn.stepId;
-    trajectories.push(child);
-    root.childTrajectoryIds = [...(root.childTrajectoryIds ?? []), childId];
+    }).trajectory;
+    folded.parentTrajectoryId = parentTrajectoryId;
+    folded.parentReason = "subagent";
+    byAgent.set(child.agentId, folded);
+    trajectories.push(folded);
+  }
 
-    const toolUseId = asString(meta?.["toolUseId"]) ?? asString(meta?.["toolUseID"]);
-    if (toolUseId) {
-      for (const step of root.steps) {
-        for (const action of step.actions) {
-          if (action.actionId === toolUseId) {
-            action.childTrajectoryId = childId;
-            action.canonicalType = "subagent";
-          }
-        }
-      }
+  for (const child of children) {
+    const folded = byAgent.get(child.agentId);
+    if (!folded) continue;
+    const parent = trajectories.find((item) => item.trajectoryId === folded.parentTrajectoryId) ?? root;
+    parent.childTrajectoryIds = [...(parent.childTrajectoryIds ?? []), folded.trajectoryId];
+    const toolUseId = asString(child.meta?.["toolUseId"]) ?? asString(child.meta?.["toolUseID"]);
+    const spawn = findSpawn(parent, child.agentId, toolUseId) ?? findSpawn(root, child.agentId, toolUseId);
+    if (spawn) {
+      folded.parentStepId = spawn.stepId;
+      folded.parentTrajectoryId = spawn.trajectoryId;
+      spawn.action.childTrajectoryId = folded.trajectoryId;
+      spawn.action.canonicalType = "subagent";
     }
   }
 
@@ -100,6 +176,7 @@ export function parseClaudeCodeSession(input: ClaudeParseInput): NormalizedSessi
     cwd,
     sourcePath: input.sessionPath,
     trajectories,
+    diagnostics,
   };
 }
 
@@ -111,13 +188,19 @@ function foldClaudeLines(args: {
   sourcePath: string;
   model?: string;
   version?: string;
-}): NormalizedTrajectory {
+}): FoldResult {
   const ordered = orderByParentChain(args.lines);
   const steps: NormalizedStep[] = [];
   const pendingActions = new Map<string, NormalizedAction>();
+  const seenUsage = new Set<string>();
   let currentAgent: NormalizedStep | undefined;
   let currentResponseId: string | undefined;
+  let currentModel = args.model;
   let stepId = 0;
+  let interrupted = false;
+  let failed = false;
+  let sawTurnDuration = false;
+  let pendingCompact: { trigger: string; summary?: string; tokensBefore?: number; tokensAfter?: number } | undefined;
 
   const pushStep = (step: Omit<NormalizedStep, "stepId">): NormalizedStep => {
     stepId += 1;
@@ -126,18 +209,61 @@ function foldClaudeLines(args: {
     return full;
   };
 
+  const flushCompact = (timestamp?: string, uuid?: string, summary?: string) => {
+    if (!pendingCompact && !summary) return;
+    const mark = pendingCompact ?? { trigger: "limit" };
+    currentAgent = undefined;
+    currentResponseId = undefined;
+    pushStep({
+      source: "system",
+      text: summary ?? mark.summary ?? "",
+      actions: [],
+      startTime: timestamp,
+      endTime: timestamp,
+      eventIds: uuid ? [uuid] : undefined,
+      compaction: {
+        trigger: mark.trigger,
+        summary: summary ?? mark.summary,
+        tokensBefore: mark.tokensBefore,
+        tokensAfter: mark.tokensAfter,
+      },
+    });
+    pendingCompact = undefined;
+  };
+
   for (const line of ordered) {
     const type = line.type;
+    const record = line as unknown as Record<string, unknown>;
+
+    if (type === "summary" || asString(record["type"]) === "summary") {
+      const summary = asString(record["summary"]) ?? asString(record["content"]) ?? "";
+      flushCompact(line.timestamp, line.uuid, summary);
+      if (!steps[steps.length - 1]?.compaction) {
+        pushStep({
+          source: "system",
+          text: summary,
+          actions: [],
+          startTime: line.timestamp,
+          endTime: line.timestamp,
+          eventIds: line.uuid ? [line.uuid] : undefined,
+          compaction: { trigger: "manual", summary },
+        });
+      }
+      continue;
+    }
+
     if (type === "user") {
       const message = line.message ?? {};
       const content = message["content"];
-      const toolResults = extractToolResults(content, line.toolUseResult);
+      const toolUseResult = asRecord(line.toolUseResult) ?? undefined;
+      const toolResults = extractToolResults(content, toolUseResult, line.toolUseResult);
       if (toolResults.length > 0) {
         for (const result of toolResults) {
           const existing = pendingActions.get(result.toolUseId);
           if (existing) {
             existing.outputText = result.text;
             existing.errored = result.isError;
+            if (result.exitCode !== undefined) existing.exitCode = result.exitCode;
             if (result.agentId) {
               existing.childTrajectoryId = result.agentId;
               existing.canonicalType = "subagent";
@@ -150,6 +276,7 @@ function foldClaudeLines(args: {
                 arguments: {},
                 outputText: result.text,
                 errored: result.isError,
+                exitCode: result.exitCode,
                 childTrajectoryId: result.agentId,
               },
               args.harnessCwd,
@@ -163,13 +290,36 @@ function foldClaudeLines(args: {
         continue;
       }
 
+      const text = contentToText(content);
+      if (INTERRUPT_RE.test(text)) {
+        interrupted = true;
+        currentAgent = undefined;
+        currentResponseId = undefined;
+        pushStep({
+          source: "user",
+          text,
+          actions: [],
+          startTime: line.timestamp,
+          endTime: line.timestamp,
+          eventIds: line.uuid ? [line.uuid] : undefined,
+          stopReason: "cancelled",
+        });
+        continue;
+      }
+
+      const isCompactSummary =
+        line.isCompactSummary === true ||
+        asBoolean(record["isCompactSummary"]) === true ||
+        asString(message["subtype"]) === "compact";
+      if (isCompactSummary) {
+        flushCompact(line.timestamp, line.uuid, text);
+        continue;
+      }
+
+      if (pendingCompact) flushCompact(line.timestamp, line.uuid);
+
       currentAgent = undefined;
       currentResponseId = undefined;
-      const text = contentToText(content);
-      const isCompact =
-        /compact/i.test(text) ||
-        asString(message["subtype"]) === "compact" ||
-        Boolean(asRecord(line as unknown as Record<string, unknown>)?.["isCompactSummary"]);
       pushStep({
         source: "user",
         text,
@@ -177,19 +327,25 @@ function foldClaudeLines(args: {
         startTime: line.timestamp,
         endTime: line.timestamp,
         eventIds: line.uuid ? [line.uuid] : undefined,
-        compaction: isCompact ? { trigger: "manual", summary: text } : undefined,
       });
       continue;
     }
 
     if (type === "assistant") {
+      if (pendingCompact) flushCompact(line.timestamp, line.uuid);
       const message = line.message ?? {};
       const responseId = asString(message["id"]);
       const content = asArray(message["content"]) ?? [];
       const usage = metricsFromAnthropic(asRecord(message["usage"]));
       const stop = mapStopReason(asString(message["stop_reason"]));
+      const lineModel = asString(message["model"]);
+      if (lineModel) currentModel = lineModel;
+      if (line.isApiErrorMessage || asBoolean(record["isApiErrorMessage"]) || message["error"]) {
+        failed = true;
+      }
 
-      if (!currentAgent || (responseId && currentResponseId && responseId !== currentResponseId)) {
+      const isNewResponse = !currentAgent || (responseId && currentResponseId && responseId !== currentResponseId);
+      if (isNewResponse) {
         currentAgent = pushStep({
           source: "agent",
           text: "",
@@ -199,15 +355,21 @@ function foldClaudeLines(args: {
           eventIds: line.uuid ? [line.uuid] : undefined,
           metrics: usage,
           stopReason: stop,
+          model: currentModel,
         });
         currentResponseId = responseId;
+        if (responseId) seenUsage.add(responseId);
       } else if (currentAgent) {
         if (line.uuid) {
           currentAgent.eventIds = [...(currentAgent.eventIds ?? []), line.uuid];
         }
         currentAgent.endTime = line.timestamp ?? currentAgent.endTime;
-        if (usage) currentAgent.metrics = usage;
+        if (usage && (!responseId || !seenUsage.has(responseId) || currentAgent.metrics)) {
+          currentAgent.metrics = usage;
+          if (responseId) seenUsage.add(responseId);
+        }
         if (stop) currentAgent.stopReason = stop;
+        if (currentModel) currentAgent.model = currentModel;
       }
 
       if (!currentAgent) continue;
@@ -246,12 +408,29 @@ function foldClaudeLines(args: {
     }
 
     if (type === "system") {
-      const subtype = asString((line as unknown as Record<string, unknown>)["subtype"]);
+      const subtype = asString(record["subtype"]) ?? line.subtype;
       const text =
-        asString((line as unknown as Record<string, unknown>)["content"]) ??
+        asString(record["content"]) ??
         contentToText(line.message?.["content"]) ??
         "";
-      if (subtype === "compact_boundary" || /compact/i.test(subtype ?? "") || /compact/i.test(text)) {
+      if (subtype === "compact_boundary") {
+        const meta = asRecord(record["compactMetadata"]) ?? line.compactMetadata;
+        pendingCompact = {
+          trigger: asString(meta?.["trigger"]) === "manual" ? "manual" : "limit",
+          summary: text,
+          tokensBefore: asNumber(meta?.["preTokens"]),
+          tokensAfter: asNumber(meta?.["postTokens"]),
+        };
+        currentAgent = undefined;
+        currentResponseId = undefined;
+        continue;
+      }
+      if (subtype === "turn_duration") {
+        sawTurnDuration = true;
+        continue;
+      }
+      if (subtype === "api_error") {
+        failed = true;
         currentAgent = undefined;
         pushStep({
           source: "system",
@@ -260,81 +439,270 @@ function foldClaudeLines(args: {
           startTime: line.timestamp,
           endTime: line.timestamp,
           eventIds: line.uuid ? [line.uuid] : undefined,
-          compaction: { trigger: "limit", summary: text },
+          stopReason: "error",
         });
       }
     }
   }
 
+  if (pendingCompact) flushCompact();
+
   return {
-    trajectoryId: args.trajectoryId,
-    sessionId: args.sessionId,
-    harness: "claude-code",
-    cwd: args.harnessCwd,
-    model: args.model,
-    agentName: "claude-code",
-    steps,
-    status: inferStatus(steps),
-    sourcePath: args.sourcePath,
-    startTime: steps[0]?.startTime,
-    endTime: steps[steps.length - 1]?.endTime,
+    trajectory: {
+      trajectoryId: args.trajectoryId,
+      sessionId: args.sessionId,
+      harness: "claude-code",
+      cwd: args.harnessCwd,
+      model: currentModel,
+      agentName: "claude-code",
+      steps,
+      status: inferStatus(steps, { interrupted, failed, sawTurnDuration }),
+      sourcePath: args.sourcePath,
+      startTime: steps[0]?.startTime,
+      endTime: steps[steps.length - 1]?.endTime,
+    },
+    diagnostics: { tornFinalLine: false, skippedBlank: 0, skippedMalformed: 0, warnings: [] },
   };
 }
 
-function orderByParentChain(lines: ClaudeLine[]): ClaudeLine[] {
-  const byId = new Map<string, ClaudeLine>();
-  for (const line of lines) {
-    if (line.uuid) byId.set(line.uuid, line);
-  }
-  const children = new Map<string | null, ClaudeLine[]>();
-  for (const line of lines) {
-    const parent = line.parentUuid ?? null;
-    const list = children.get(parent) ?? [];
-    list.push(line);
-    children.set(parent, list);
-  }
-  if (byId.size === 0) return lines;
+function splitBranches(lines: ClaudeLine[]): {
+  trunk: ClaudeLine[];
+  forks: Array<{ leafId: string; branchUuid?: string; lines: ClaudeLine[] }>;
+} {
+  const conversation = lines.filter((line) => line.uuid || line.type === "summary" || line.type === "system");
+  const byId = indexByUuid(conversation);
+  if (byId.size === 0) return { trunk: lines, forks: [] };
 
-  const roots = lines.filter((line) => !line.parentUuid || !byId.has(line.parentUuid));
+  const children = childrenMap(conversation, byId);
+  const leaves = conversation.filter((line) => line.uuid && (children.get(line.uuid) ?? []).length === 0);
+  if (leaves.length <= 1) {
+    return { trunk: orderByParentChain(lines), forks: [] };
+  }
+
+  const fileIndex = new Map<string, number>();
+  conversation.forEach((line, index) => {
+    if (line.uuid) fileIndex.set(line.uuid, index);
+  });
+  leaves.sort((a, b) => (fileIndex.get(b.uuid!) ?? 0) - (fileIndex.get(a.uuid!) ?? 0));
+  const trunkLeaf = leaves[0]!;
+  const trunkPath = pathToRoot(trunkLeaf, byId);
+  const trunkIds = new Set(trunkPath.map((line) => line.uuid).filter(Boolean) as string[]);
+  const extras = lines.filter((line) => !line.uuid);
+  const trunk = [...trunkPath, ...extras.filter((line) => line.type === "system" || line.type === "summary")];
+
+  const forks: Array<{ leafId: string; branchUuid?: string; lines: ClaudeLine[] }> = [];
+  for (let i = 1; i < leaves.length; i++) {
+    const leaf = leaves[i]!;
+    const path = pathToRoot(leaf, byId);
+    let branchUuid: string | undefined;
+    for (const line of path) {
+      if (line.uuid && trunkIds.has(line.uuid)) branchUuid = line.uuid;
+    }
+    forks.push({ leafId: leaf.uuid!, branchUuid, lines: path });
+  }
+  return { trunk, forks };
+}
+
+function orderByParentChain(lines: ClaudeLine[]): ClaudeLine[] {
+  const byId = indexByUuid(lines);
+  if (byId.size === 0) return lines;
+  const children = childrenMap(lines, byId);
+  const roots = lines.filter((line) => {
+    const parent = parentKey(line);
+    return !parent || !byId.has(parent);
+  });
+
   const ordered: ClaudeLine[] = [];
   const seen = new Set<string>();
-  const visit = (line: ClaudeLine) => {
+  const stack = [...roots].reverse();
+  while (stack.length > 0) {
+    const line = stack.pop()!;
     if (line.uuid) {
-      if (seen.has(line.uuid)) return;
+      if (seen.has(line.uuid)) continue;
       seen.add(line.uuid);
     }
     ordered.push(line);
-    const kids = line.uuid ? children.get(line.uuid) ?? [] : [];
-    for (const kid of kids) visit(kid);
-  };
-  for (const root of roots) visit(root);
+    const kids = line.uuid ? [...(children.get(line.uuid) ?? [])].reverse() : [];
+    for (const kid of kids) stack.push(kid);
+  }
   for (const line of lines) {
     if (!line.uuid || !seen.has(line.uuid)) ordered.push(line);
   }
   return ordered;
 }
 
+function pathToRoot(leaf: ClaudeLine, byId: Map<string, ClaudeLine>): ClaudeLine[] {
+  const path: ClaudeLine[] = [];
+  let current: ClaudeLine | undefined = leaf;
+  const seen = new Set<string>();
+  while (current) {
+    if (current.uuid) {
+      if (seen.has(current.uuid)) break;
+      seen.add(current.uuid);
+    }
+    path.push(current);
+    const parent = parentKey(current);
+    current = parent ? byId.get(parent) : undefined;
+  }
+  return path.reverse();
+}
+
+function parentKey(line: ClaudeLine): string | undefined {
+  if (line.parentUuid) return line.parentUuid;
+  if (line.logicalParentUuid) return line.logicalParentUuid;
+  return undefined;
+}
+
+function indexByUuid(lines: ClaudeLine[]): Map<string, ClaudeLine> {
+  const byId = new Map<string, ClaudeLine>();
+  for (const line of lines) {
+    if (line.uuid) byId.set(line.uuid, line);
+  }
+  return byId;
+}
+
+function childrenMap(lines: ClaudeLine[], byId: Map<string, ClaudeLine>): Map<string, ClaudeLine[]> {
+  const children = new Map<string, ClaudeLine[]>();
+  for (const line of lines) {
+    const parent = parentKey(line);
+    if (!parent || !byId.has(parent)) continue;
+    const list = children.get(parent) ?? [];
+    list.push(line);
+    children.set(parent, list);
+  }
+  return children;
+}
+
+function dedupeByUuid(lines: ClaudeLine[]): ClaudeLine[] {
+  const firstIndex = new Map<string, number>();
+  const merged = new Map<string, ClaudeLine>();
+  const out: ClaudeLine[] = [];
+  for (const line of lines) {
+    if (!line.uuid) {
+      out.push(line);
+      continue;
+    }
+    const existing = merged.get(line.uuid);
+    if (!existing) {
+      firstIndex.set(line.uuid, out.length);
+      merged.set(line.uuid, { ...line });
+      out.push(merged.get(line.uuid)!);
+      continue;
+    }
+    merged.set(line.uuid, mergeLine(existing, line));
+    out[firstIndex.get(line.uuid)!] = merged.get(line.uuid)!;
+  }
+  return out;
+}
+
+function mergeLine(base: ClaudeLine, next: ClaudeLine): ClaudeLine {
+  return {
+    ...base,
+    ...Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined && value !== null && value !== "")),
+    uuid: base.uuid,
+    parentUuid: base.parentUuid ?? next.parentUuid,
+  };
+}
+
+function groupInlineSidechains(lines: ClaudeLine[]): Array<{ agentId: string; lines: ClaudeLine[] }> {
+  const groups = new Map<string, ClaudeLine[]>();
+  for (const line of lines) {
+    const agentId = line.agentId ?? "inline";
+    const list = groups.get(agentId) ?? [];
+    list.push(line);
+    groups.set(agentId, list);
+  }
+  return [...groups.entries()].map(([agentId, groupLines]) => ({ agentId, lines: groupLines }));
+}
+
+function findSpawn(
+  trajectory: NormalizedTrajectory,
+  agentId: string,
+  toolUseId?: string,
+): { trajectoryId: string; stepId: number; action: NormalizedAction } | undefined {
+  for (const step of trajectory.steps) {
+    for (const action of step.actions) {
+      if (toolUseId && action.actionId === toolUseId) {
+        return { trajectoryId: trajectory.trajectoryId, stepId: step.stepId, action };
+      }
+      if (action.childTrajectoryId === agentId || action.childTrajectoryId === `${trajectory.sessionId}/subagent/${agentId}`) {
+        return { trajectoryId: trajectory.trajectoryId, stepId: step.stepId, action };
+      }
+    }
+  }
+  return undefined;
+}
+
+function stepIdForUuid(trajectory: NormalizedTrajectory, uuid?: string): number | undefined {
+  if (!uuid) return undefined;
+  return trajectory.steps.find((step) => step.eventIds?.includes(uuid))?.stepId;
+}
+
+function markCopiedPrefix(child: NormalizedTrajectory, parent: NormalizedTrajectory): void {
+  const parentIds = new Set(parent.steps.flatMap((step) => step.eventIds ?? []));
+  for (const step of child.steps) {
+    if (step.eventIds?.some((id) => parentIds.has(id))) {
+      step.originalTrajectoryId = parent.trajectoryId;
+      step.originalTrajectoryReason = "fork";
+    } else {
+      break;
+    }
+  }
+}
+
 function extractToolResults(
   content: unknown,
   toolUseResult?: Record<string, unknown>,
+  rawToolUseResult?: unknown,
 ): Array<{
   toolUseId: string;
   text: string;
   isError: boolean;
   agentId?: string;
+  exitCode?: number;
 }> {
   const blocks = asArray(content) ?? [];
-  const out: Array<{ toolUseId: string; text: string; isError: boolean; agentId?: string }> = [];
+  const out: Array<{
+    toolUseId: string;
+    text: string;
+    isError: boolean;
+    agentId?: string;
+    exitCode?: number;
+  }> = [];
   const agentId = asString(toolUseResult?.["agentId"]);
+  const structuredExit = exitCodeFromUnknown(toolUseResult) ?? exitCodeFromUnknown(rawToolUseResult);
   for (const block of blocks) {
     const part = asRecord(block);
     if (!part || asString(part["type"]) !== "tool_result") continue;
     const toolUseId = asString(part["tool_use_id"]) ?? "";
-    const isError = asBoolean(part["is_error"]) ?? asBoolean(toolUseResult?.["is_error"]) ?? false;
-    const text = contentToText(part["content"]);
-    out.push({ toolUseId, text, isError, agentId });
+    const text = contentToText(part["content"]) || (typeof rawToolUseResult === "string" ? rawToolUseResult : "");
+    const exitCode = structuredExit ?? exitCodeFromText(text);
+    const isError =
+      asBoolean(part["is_error"]) ??
+      asBoolean(toolUseResult?.["is_error"]) ??
+      (exitCode !== undefined ? exitCode !== 0 : false);
+    out.push({ toolUseId, text, isError, agentId, exitCode });
   }
   return out;
+}
+
+function exitCodeFromUnknown(value: unknown): number | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  return (
+    asNumber(record["exitCode"]) ??
+    asNumber(record["exit_code"]) ??
+    asNumber(record["returnCode"]) ??
+    asNumber(record["code"])
+  );
+}
+
+function exitCodeFromText(text: string): number | undefined {
+  const match =
+    text.match(/exit(?:ed)?(?: with)? code[: ]+(\d+)/i) ??
+    text.match(/Exit code[: ]+(\d+)/i) ??
+    text.match(/return code[: ]+(\d+)/i);
+  return match ? Number(match[1]) : undefined;
 }
 
 function contentToText(content: unknown): string {
@@ -382,11 +750,19 @@ function firstModel(lines: ClaudeLine[]): string | undefined {
   return undefined;
 }
 
-function inferStatus(steps: NormalizedStep[]): string {
-  const last = steps[steps.length - 1];
-  if (!last) return "running";
-  if (last.stopReason === "completed") return "completed";
+function inferStatus(
+  steps: NormalizedStep[],
+  flags: { interrupted: boolean; failed: boolean; sawTurnDuration: boolean },
+): string {
+  if (steps.length === 0) return "running";
+  if (flags.interrupted) return "cancelled";
+  if (flags.failed) return "failed";
+  const last = steps[steps.length - 1]!;
   if (last.stopReason === "cancelled") return "cancelled";
+  if (last.stopReason === "completed" || flags.sawTurnDuration) return "completed";
+  if (last.source === "agent" && last.stopReason === "tools") return "running";
+  if (last.source === "user") return "running";
+  if (last.source === "agent" && !last.stopReason) return "running";
   return "completed";
 }
 
@@ -411,4 +787,3 @@ function safeJson(text: string): unknown {
 function argsCwd(args: Record<string, unknown>, fallback?: string): string | undefined {
   return asString(args["cwd"]) ?? fallback;
 }
-

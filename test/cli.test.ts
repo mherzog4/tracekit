@@ -38,6 +38,7 @@ describe("CLI", () => {
     expect(ingest.code).toBe(0);
     const ingestJson = JSON.parse(ingest.stdout);
     expect(ingestJson.session_count).toBe(3);
+    expect(ingestJson.sessions.every((session: { diagnostics?: { skippedBlank: number } }) => session.diagnostics)).toBe(true);
 
     const report = await runCli(["report", "--in", store, "--format", "json"], work);
     expect(report.code).toBe(0);

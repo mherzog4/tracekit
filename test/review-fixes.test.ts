@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { discoverSessions } from "../src/adapters/discover";
+import { discoverSessions, isClaudeSubagentPath } from "../src/adapters/discover";
+import { loadDiscoveredSessions } from "../src/adapters/load";
+import { decompressZstd } from "../src/adapters/zstd";
+import { parseCodexSession, preferCodexCopy } from "../src/adapters/codex-cli";
 import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
 import { sessionsToAtifJsonl } from "../src/atif/document";
 import { validateAtifJsonl } from "../src/atif/validator";
@@ -65,5 +68,35 @@ describe("review fixes", () => {
     const { stat } = await import("node:fs/promises");
     const mode = (await stat(join(dir, "sessions", "sess-cc-1.atif.jsonl"))).mode & 0o777;
     expect(mode).toBe(0o600);
+  });
+
+  test("treats Windows subagent paths as related files, not sessions", () => {
+    expect(isClaudeSubagentPath("C:\\\\Users\\\\alice\\\\.claude\\\\projects\\\\demo\\\\sess\\\\subagents\\\\agent-1.jsonl")).toBe(true);
+    expect(isClaudeSubagentPath("/home/alice/.claude/projects/demo/sess.jsonl")).toBe(false);
+  });
+
+  test("ingests compressed and archived Codex copies as one joined session", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tracekit-codex-"));
+    const live = join(root, "sessions", "2026", "10", "30");
+    const archived = join(root, "archived_sessions");
+    await mkdir(live, { recursive: true });
+    await mkdir(archived, { recursive: true });
+    const parentText = await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-parent.jsonl");
+    const childText = await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl");
+    await writeFile(join(live, "rollout-2026-10-30T11-10-00-cx-parent.jsonl"), parentText);
+    const { zstdCompressSync } = await import("node:zlib");
+    await writeFile(join(archived, "rollout-2026-10-30T11-10-00-cx-parent.jsonl.zst"), zstdCompressSync(parentText));
+    await writeFile(join(archived, "rollout-2026-10-30T11-10-00-cx-child.jsonl"), childText);
+    const sessions = await loadDiscoveredSessions({ paths: [root], harnesses: ["codex-cli"] });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.sessionId).toBe("cx-parent");
+    expect(sessions[0]?.trajectories.length).toBe(2);
+    const plain = parseCodexSession({ path: "live.jsonl", text: parentText });
+    const stale = parseCodexSession({
+      path: join(archived, "rollout.jsonl"),
+      text: await readFixture("codex-cli", "archived", "rollout-2026-10-30T11-00-00-cx-1.jsonl"),
+    });
+    expect(preferCodexCopy(plain, stale).sourcePath).toBe("live.jsonl");
+    expect(decompressZstd(zstdCompressSync(parentText)).toString("utf8")).toBe(parentText);
   });
 });
