@@ -8,7 +8,14 @@ export const ATLAS_FIXED_CREATE_TIME = "1970-01-01T00:00:00Z";
 export type AtlasConsent = "personal" | "permitted";
 export type AtlasCorpusKind = "fixture" | "local-sessions" | "comparable-tasks";
 
-export const ATLAS_HARNESSES: readonly HarnessName[] = ["claude-code", "codex-cli", "pi"];
+export const ATLAS_HARNESSES: readonly HarnessName[] = [
+  "claude-code",
+  "codex-cli",
+  "pi",
+  "opencode",
+  "cursor",
+  "devin",
+];
 
 export interface AtlasCost extends CostBreakdown {}
 

@@ -2,8 +2,8 @@
   "schema_version": "tracekit.atlas.tasks.v1",
   "task_count": 50,
   "harnesses": ["claude-code", "codex-cli", "pi"],
-  "optional_harnesses": ["opencode"],
-  "notes": "Run every task independently on each available harness with the same repository revision, prompt, timeout, and model family. Add opencode when a TraceKit adapter exists.",
+  "optional_harnesses": ["opencode", "cursor", "devin"],
+  "notes": "Run every task independently on each available harness with the same repository revision, prompt, timeout, and model family. opencode, Cursor, and Devin are optional when those adapters are available.",
   "tasks": [
     { "id": "T01", "title": "Fix a failing unit test", "prompt": "The unit test for parseConfig is failing. Find the bug, fix it, and rerun the test." },
     { "id": "T02", "title": "Add a missing null check", "prompt": "Users report a crash when the config file is empty. Add a guard and a regression test." },

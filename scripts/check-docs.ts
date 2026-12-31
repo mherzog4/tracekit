@@ -21,6 +21,8 @@ const REQUIRED_FILES = [
   "SECURITY.md",
   "PRIVACY.md",
   "docs/harbor-atif-v2-ecosystem-listing.md",
+  "docs/adapters/cursor-and-devin.md",
+  "docs/hooks.md",
   ".github/PULL_REQUEST_TEMPLATE.md",
   ".github/ISSUE_TEMPLATE/bug_report.yml",
   ".github/ISSUE_TEMPLATE/detector_proposal.yml",
@@ -63,12 +65,16 @@ export async function checkDocs(root = ROOT): Promise<DocsCheckResult> {
   const contributing = readFileSync(join(root, "CONTRIBUTING.md"), "utf8");
   const security = readFileSync(join(root, "SECURITY.md"), "utf8");
   const harbor = readFileSync(join(root, "docs/harbor-atif-v2-ecosystem-listing.md"), "utf8");
+  const adapters = readFileSync(join(root, "docs/adapters/cursor-and-devin.md"), "utf8");
+  const hooks = readFileSync(join(root, "docs/hooks.md"), "utf8");
   const prTemplate = readFileSync(join(root, ".github/PULL_REQUEST_TEMPLATE.md"), "utf8");
 
   checkReadme(readme, issues);
   checkContributing(contributing, issues);
   checkSecurity(security, issues);
   checkHarbor(harbor, issues);
+  checkAdapterDocs(adapters, issues);
+  checkHooks(hooks, issues);
   checkTemplates(root, prTemplate, issues);
   await checkDemoOutput(root, readme, issues);
   await checkDocumentedCommands(root, issues);
@@ -87,6 +93,10 @@ function checkReadme(readme: string, issues: DocsIssue[]): void {
     "CLI reference",
     "tracekit ui",
     "failure-cluster dashboard",
+    "docs/adapters/cursor-and-devin.md",
+    "--harness cursor",
+    "tracekit hook",
+    "docs/hooks.md",
   ];
   for (const snippet of requiredSnippets) {
     if (!readme.toLowerCase().includes(snippet.toLowerCase())) {
@@ -159,6 +169,25 @@ function checkSecurity(security: string, issues: DocsIssue[]): void {
   }
 }
 
+function checkAdapterDocs(adapters: string, issues: DocsIssue[]): void {
+  for (const snippet of [
+    "ingest --path",
+    "--harness cursor",
+    "--harness devin",
+    "agent-transcripts",
+    "devin --export",
+    "does not open those databases",
+    "cloud",
+  ]) {
+    if (!adapters.toLowerCase().includes(snippet.toLowerCase())) {
+      issues.push({
+        file: "docs/adapters/cursor-and-devin.md",
+        message: `missing required text: ${snippet}`,
+      });
+    }
+  }
+}
+
 function checkHarbor(harbor: string, issues: DocsIssue[]): void {
   for (const snippet of [
     "docs-mintlify/guides/ecosystem.mdx",
@@ -172,6 +201,24 @@ function checkHarbor(harbor: string, issues: DocsIssue[]): void {
         file: "docs/harbor-atif-v2-ecosystem-listing.md",
         message: `missing required text: ${snippet}`,
       });
+    }
+  }
+}
+
+function checkHooks(hooks: string, issues: DocsIssue[]): void {
+  for (const snippet of [
+    "tracekit hook install",
+    "tracekit hook uninstall",
+    "stop_hook_active",
+    "fail open",
+    "claude-code",
+    "codex",
+    "herdr",
+    "pi",
+    "never send session data over the network",
+  ]) {
+    if (!hooks.toLowerCase().includes(snippet.toLowerCase())) {
+      issues.push({ file: "docs/hooks.md", message: `missing required text: ${snippet}` });
     }
   }
 }
@@ -274,7 +321,7 @@ async function checkDocumentedCommands(root: string, issues: DocsIssue[]): Promi
     return;
   }
   const helpText = stripAnsi(help.stdout + help.stderr);
-  for (const command of ["ingest", "report", "export", "validate", "ui"]) {
+  for (const command of ["ingest", "report", "export", "validate", "hook", "ui"]) {
     if (!helpText.includes(command)) {
       issues.push({ file: "README.md", message: `CLI help is missing command ${command}` });
     }

@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { parseClaudeCodeSession } from "../src/adapters/claude-code";
 import { parseCodexSession } from "../src/adapters/codex-cli";
+import { parseCursorSession } from "../src/adapters/cursor";
+import { parseDevinSession } from "../src/adapters/devin";
 import { parsePiSession } from "../src/adapters/pi";
 import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../src/atif/document";
 import { ATIF_OFFICIAL_SCHEMA_PIN, validateOfficialAtifJsonl } from "../src/atif/official-schema";
@@ -40,12 +42,26 @@ describe("official ATIF JSON Schema", () => {
       path: join(FIXTURES, "pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl"),
       text: await readFixture("pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl"),
     });
-    for (const session of [claude, codex, pi]) {
+    const cursor = parseCursorSession({
+      path: join(FIXTURES, "cursor", "composer-export.json"),
+      text: await readFixture("cursor", "composer-export.json"),
+    });
+    const devin = parseDevinSession({
+      path: join(FIXTURES, "devin", "sess-devin-1.json"),
+      text: await readFixture("devin", "sess-devin-1.json"),
+    });
+    for (const session of [claude, codex, pi, cursor, devin]) {
       const jsonl = sessionToAtifJsonl(session);
       expect(validateOfficialAtifJsonl(jsonl)).toEqual([]);
       expect(validateAtifJsonl(jsonl, { strict: true }).issues).toEqual([]);
     }
-    const multi = sessionsToAtifJsonl([{ session: claude }, { session: codex }, { session: pi }]);
+    const multi = sessionsToAtifJsonl([
+      { session: claude },
+      { session: codex },
+      { session: pi },
+      { session: cursor },
+      { session: devin },
+    ]);
     expect(validateOfficialAtifJsonl(multi)).toEqual([]);
     expect(validateAtifJsonl(multi, { strict: true }).ok).toBe(true);
   });

@@ -1,0 +1,114 @@
+{
+  "schema_version": "ATIF-v1.7",
+  "session_id": "sess-devin-1",
+  "agent": {
+    "name": "devin",
+    "version": "3000.10.27",
+    "model_name": "swe-1-6",
+    "extra": {
+      "backend": "cli",
+      "working_directory": "/tmp/demo-app"
+    }
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-10-30T14:00:00Z",
+      "source": "user",
+      "message": "Fix the failing auth test."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-10-30T14:00:02Z",
+      "source": "agent",
+      "message": "I'll inspect the repo.",
+      "model_name": "swe-1-6",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_read",
+          "function_name": "read",
+          "arguments": { "file_path": "/tmp/demo-app/src/auth.ts" }
+        },
+        {
+          "tool_call_id": "call_missing",
+          "function_name": "read",
+          "arguments": { "file_path": "/tmp/demo-app/missing.py" }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_read",
+            "content": "export function login() { return false; }"
+          },
+          {
+            "source_call_id": "call_missing",
+            "content": "ENOENT: no such file or directory, open '/tmp/demo-app/missing.py'",
+            "extra": { "is_error": true }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 120,
+        "completion_tokens": 24,
+        "cached_tokens": 40
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-10-30T14:00:08Z",
+      "source": "agent",
+      "message": "I'll patch the helper and run tests.",
+      "model_name": "swe-1-6",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_edit",
+          "function_name": "edit",
+          "arguments": { "file_path": "/tmp/demo-app/src/auth.ts", "old_string": "return false", "new_string": "return true" }
+        },
+        {
+          "tool_call_id": "call_exec",
+          "function_name": "exec",
+          "arguments": { "command": "pytest tests/test_auth.py" }
+        }
+      ],
+      "observation": {
+        "results": [
+          {
+            "source_call_id": "call_edit",
+            "content": "Updated /tmp/demo-app/src/auth.ts"
+          },
+          {
+            "source_call_id": "call_exec",
+            "content": "4 passed\nProcess exited with code 0",
+            "extra": { "exit_code": 0 }
+          }
+        ]
+      },
+      "metrics": {
+        "prompt_tokens": 180,
+        "completion_tokens": 30,
+        "cached_tokens": 60,
+        "cost_usd": 0.0024
+      }
+    },
+    {
+      "step_id": 4,
+      "timestamp": "2026-10-30T14:00:12Z",
+      "source": "agent",
+      "message": "The auth test now passes.",
+      "model_name": "swe-1-6",
+      "metrics": {
+        "prompt_tokens": 200,
+        "completion_tokens": 12,
+        "cached_tokens": 80
+      }
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 500,
+    "total_completion_tokens": 66,
+    "total_cached_tokens": 180,
+    "total_steps": 4
+  }
+}

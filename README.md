@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
 
-TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, pi, and opencode sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
+TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, pi, and opencode sessions with zero config, imports Cursor and Devin exports from local files, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
 
 TraceKit focuses on **cross-harness diagnosis and dataset curation**. Session viewers replay one harness's logs. TraceKit compares failure modes, wasted tokens, and cost across harnesses, then turns the same normalized trajectories into shareable ATIF or eval datasets.
 
@@ -130,11 +130,26 @@ bun src/cli.ts validate trajectories.atif.jsonl
 bun src/cli.ts export --in trajectories.atif.jsonl --check-redaction
 ```
 
-Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi|opencode`. Pass `--no-redact` to print or export raw text.
+Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi|opencode|cursor|devin`. Pass `--no-redact` to print or export raw text.
+
+Cursor and Devin imports are file-based. Point `--path` at an export, or pass `--harness cursor` / `--harness devin` to scan the stable local transcript directories documented in [docs/adapters/cursor-and-devin.md](docs/adapters/cursor-and-devin.md). Neither importer uses cloud APIs.
+
+```bash
+bun src/cli.ts ingest --path test/fixtures/cursor/sess-cursor-1.jsonl --harness cursor --out .tracekit
+bun src/cli.ts ingest --path test/fixtures/devin/sess-devin-1.json --harness devin --out .tracekit
+```
 
 Ingest merges into an existing store by default and reparses only new or changed source files, including Claude subagent transcripts. Use `--replace` to rewrite the index from the current run, `--prune` to drop sessions whose source files disappeared, `--concurrency N` to bound parallel session loads, and `--strict` to fail when any session is skipped. `--verbose` includes per-session diagnostics; the default ingest output is a summary.
 
 Search the local index with `tracekit search <query> --in .tracekit`. Search prints JSON and redacts by default. Existing stores migrate automatically; `tracekit rebuild-index --in .tracekit` rebuilds the SQLite/FTS5 cache from stored ATIF files.
+
+After a coding-agent run, `tracekit hook` analyzes that one session, updates only that session in the store, and prints a redacted JSON summary. Optional integrations cover Claude Code and Codex `Stop` hooks plus herdr and pi post-run hooks. Hooks report by default, fail open, and never send session data over the network. Install and uninstall steps are in [docs/hooks.md](docs/hooks.md).
+
+```bash
+bun src/cli.ts hook --path test/fixtures/claude-code/sess-cc-1.jsonl --out .tracekit
+bun src/cli.ts hook install --target claude-code
+bun src/cli.ts hook uninstall --target claude-code
+```
 
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
 
@@ -152,16 +167,18 @@ Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `-
 | `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, eval/SFT/DPO JSONL, or Harbor task directories |
 | `tracekit search` | Full-text search the local SQLite/FTS5 index; JSON and redacted by default |
 | `tracekit rebuild-index` | Rebuild `.tracekit/index.sqlite` from stored ATIF session files |
+| `tracekit hook` | Analyze one completed session, update only that session, and print a redacted JSON summary |
 | `tracekit validate` | Validate `.atif.jsonl`, `.atif-e.jsonl`, or `.atif.tar.zst` |
 
 Common flags:
 
 | Flag | Commands | Meaning |
 | --- | --- | --- |
-| `--path` | `ingest` | Explicit session file or directory; repeatable |
-| `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, `pi`, or `opencode` |
-| `--out` | `ingest`, `export` | Store directory or export path |
+| `--path` | `ingest`, `hook` | Explicit session file or directory; repeatable for `ingest` |
+| `--harness` | `ingest`, `report`, `export`, `hook` | Limit to `claude-code`, `codex-cli`, `pi`, `opencode`, `cursor`, or `devin` |
+| `--out` | `ingest`, `export`, `hook` | Store directory or export path |
 | `--in` | `report`, `export`, `search`, `rebuild-index`, `ui` | Store directory or ATIF export |
+| `--timeout-ms` / `--feedback` / `--max-retries` | `hook` | Time budget, opt-in continuation, and loop-guard retry cap |
 | `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
 | `--harbor-out` | `export` | Materialize Harbor task directories from `--format evals` |
 | `--min-quality` | `export` | Drop DPO pairs below this `0..1` score; requires `--format dpo` |
@@ -169,7 +186,7 @@ Common flags:
 | `--since` / `--until` | `report`, `export` | Filter by session time |
 | `--only-failures` | `export` | Keep sessions with at least one matching finding |
 | `--check-redaction` | `export` | Scan an existing export; non-zero if residual sensitive data remains |
-| `--no-redact` | `report`, `export`, `ui` | Emit raw text |
+| `--no-redact` | `report`, `export`, `hook`, `ui` | Emit raw text |
 | `--name-clusters` | `report` | Opt-in LLM pass that adds `label` and `summary` to existing clusters |
 | `--llm-provider` / `--llm-model` / `--llm-endpoint` | `report` | Naming provider (`openai`, `anthropic`, `ollama`), model, and HTTP endpoint; requires `--name-clusters` |
 | `--max-llm-tokens` / `--max-llm-cost` | `report` | Token and USD caps for `--name-clusters` (defaults 100000 and $0.25) |
@@ -184,7 +201,7 @@ Run `tracekit --help` or `tracekit <command> --help` for the full flag list.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Success |
+| 0 | Success. `tracekit hook run` also exits 0 on analysis errors so a hook cannot block the agent |
 | 2 | Invalid usage or flags |
 | 3 | Missing input: nonexistent `--path`, empty discovery, or missing store |
 | 4 | Invalid data, including `--strict` ingest skips and failed validation |
@@ -238,7 +255,7 @@ native sessions  →  harness adapters  →  normalized trajectories
 Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports, exports, and the `tracekit ui` dashboard are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
-- **Harness adapters** parse Claude Code, Codex CLI, pi, and opencode into a plain TypeScript session model.
+- **Harness adapters** parse Claude Code, Codex CLI, pi, opencode, Cursor, and Devin into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
 - **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
 - **`tracekit ui`** is optional and lazy-loaded. It binds to `127.0.0.1`, prints a local URL that includes a one-time access token, serves a self-contained page with no CDNs or third-party scripts, ranks failure clusters by frequency and wasted tokens or cost, shows diffs of failing or thrashing edits, and can export selected clusters as redacted `tracekit.eval.v1` cases. It is not a session viewer. Adapters, reports, and exports work without it.
@@ -255,6 +272,8 @@ Ingest stores original, unredacted sessions in `.tracekit/` with private file pe
 | Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and `.jsonl.zst`, plus `~/.codex/archived_sessions/` (`CODEX_HOME` overrides the root). `.jsonl.zst` uses native `zlib` zstd when available (Node 22.15+) and a bundled decoder on earlier Node 22 and Bun |
 | pi | `~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl`. Session trees v2 and v3 are supported; in-file branches become fork trajectories with stable leaf ids |
 | opencode | `~/.local/share/opencode/opencode.db` (or `opencode-<channel>.db`) plus leftover JSON under `storage/`. `XDG_DATA_HOME` relocates the data root; `OPENCODE_DB` overrides the database filename. TraceKit opens SQLite read-only through the Node 22 / Bun `node:sqlite` / `bun:sqlite` adapter. Supported stores: pre-1.2 JSON trees, 1.x `session`/`message`/`part` tables, and 2.x `session_v2`/`session_message` (with optional `session_part`). Child sessions (`parent_id`) become subagent trajectories. |
+| Cursor | Explicit `--path` to agent transcript JSONL, composer JSON, or Markdown export. `--harness cursor` scans `~/.cursor/projects/*/agent-transcripts/` (`CURSOR_HOME` overrides the root). See [docs/adapters/cursor-and-devin.md](docs/adapters/cursor-and-devin.md) |
+| Devin | Explicit `--path` to `devin --export` ATIF JSON, a transcript JSON file, or chat-message JSONL. `--harness devin` scans `~/.local/share/devin/cli/transcripts/` (`DEVIN_HOME` overrides the root) |
 
 ## ATIF v2.0
 

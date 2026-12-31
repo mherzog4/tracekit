@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { parseCursorSession } from "../src/adapters/cursor";
+import { parseDevinSession } from "../src/adapters/devin";
 import { inferCanonical, parseMcpName } from "../src/atif/canonical";
 import { consolidateEventsJsonl } from "../src/atif/consolidate";
-import { sessionsToAtifJsonl } from "../src/atif/document";
+import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../src/atif/document";
 import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
 import { applyAtifPreviews, utf8ByteLength } from "../src/atif/preview";
 import { readAtifTarZst, writeAtifTarZst } from "../src/atif/archive";
@@ -76,6 +78,24 @@ describe("ATIF round-trip and canonical overlays", () => {
     expect(sessions[0]?.harness).toBe("unknown");
   });
 
+  test("round-trips Cursor and Devin adapter sessions through ATIF v2.0", async () => {
+    const cursor = parseCursorSession({
+      path: "composer-export.json",
+      text: await readFixture("cursor", "composer-export.json"),
+    });
+    const devin = parseDevinSession({
+      path: "sess-devin-1.json",
+      text: await readFixture("devin", "sess-devin-1.json"),
+    });
+    for (const session of [cursor, devin]) {
+      const exported = sessionToAtifJsonl(session);
+      expect(validateAtifJsonl(exported, { strict: true }).issues).toEqual([]);
+      const restored = sessionsFromAtifJsonl(exported)[0]!;
+      expect(restored.harness).toBe(session.harness);
+      expect(restored.trajectories[0]?.steps.length).toBe(session.trajectories[0]?.steps.length);
+    }
+  });
+
   test("covers array shell commands, multi-file patches, NotebookEdit, and MCP provenance", () => {
     const shell = inferCanonical("exec_command", { command: ["bash", "-lc", "cargo test"] });
     expect(shell?.shell_command?.command).toBe("cargo test");
@@ -90,6 +110,16 @@ describe("ATIF round-trip and canonical overlays", () => {
     expect(notebook?.file_write?.path).toBe("nb.ipynb");
     const mcp = parseMcpName("mcp__github__get_issue__comments");
     expect(mcp).toEqual({ server_name: "github", tool_name: "get_issue__comments" });
+    const cursorShell = inferCanonical("run_terminal_cmd", { command: "pytest tests/test_auth.py" });
+    expect(cursorShell?.type).toBe("shell_command");
+    const cursorEdit = inferCanonical("StrReplace", { path: "src/auth.ts" });
+    expect(cursorEdit?.file_write?.path).toBe("src/auth.ts");
+    const cursorRead = inferCanonical("Read", { target_file: "src/auth.ts" });
+    expect(cursorRead?.file_read?.path).toBe("src/auth.ts");
+    const devinExec = inferCanonical("exec", { command: "ls /tmp/demo-app" });
+    expect(devinExec?.shell_command?.command).toBe("ls /tmp/demo-app");
+    const deleted = inferCanonical("Delete", { path: "tmp/old.ts" });
+    expect(deleted?.file_delete?.path).toBe("tmp/old.ts");
     const overlay = inferCanonical("mcp__filesystem__read_file", { path: "README.md" });
     expect(overlay?.type).toBe("file_read");
     expect(overlay?.mcp).toEqual({ server_name: "filesystem", tool_name: "read_file" });

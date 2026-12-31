@@ -97,26 +97,40 @@ export interface CanonicalAction {
 const TOOL_MAP: Record<string, CanonicalActionType> = {
   bash: "shell_command",
   shell: "shell_command",
+  exec: "shell_command",
+  execute: "shell_command",
   exec_command: "shell_command",
+  run_command: "shell_command",
   local_shell_call: "shell_command",
   run_terminal_cmd: "shell_command",
   read: "file_read",
   read_file: "file_read",
   write: "file_write",
   edit: "file_write",
+  edit_file: "file_write",
   multiedit: "file_write",
   apply_patch: "file_write",
   notebookedit: "file_write",
   notebook_edit: "file_write",
+  editnotebook: "file_write",
   strreplace: "file_write",
   str_replace: "file_write",
+  search_replace: "file_write",
   grep: "file_search",
+  grep_search: "file_search",
+  codebase_search: "file_search",
+  find: "file_search",
   glob: "file_list",
+  glob_file_search: "file_list",
   ls: "file_list",
   list: "file_list",
+  list_dir: "file_list",
+  delete: "file_delete",
+  delete_file: "file_delete",
   task: "subagent",
   agent: "subagent",
   spawn_agent: "subagent",
+  run_subagent: "subagent",
   webfetch: "web_fetch",
   web_fetch: "web_fetch",
   websearch: "search",
@@ -214,10 +228,21 @@ function inferSemantic(
     return {
       type: "file_list",
       file_list: {
-        directory: stringArg(args, "path") ?? stringArg(args, "directory") ?? ".",
-        ...(stringArg(args, "pattern") ? { glob_pattern: stringArg(args, "pattern") } : {}),
+        directory:
+          stringArg(args, "path") ??
+          stringArg(args, "directory") ??
+          stringArg(args, "target_directory") ??
+          ".",
+        ...(stringArg(args, "pattern") ?? stringArg(args, "glob_pattern")
+          ? { glob_pattern: stringArg(args, "pattern") ?? stringArg(args, "glob_pattern") }
+          : {}),
       },
     };
+  }
+  if (mapped === "file_delete") {
+    const path = pathFromArgs(args);
+    if (!path) return undefined;
+    return { type: "file_delete", file_delete: { path } };
   }
   if (mapped === "subagent") {
     return {
@@ -295,6 +320,9 @@ function pathFromArgs(args: Record<string, unknown>): string | undefined {
     stringArg(args, "file_path") ??
     stringArg(args, "filePath") ??
     stringArg(args, "target") ??
+    stringArg(args, "target_file") ??
+    stringArg(args, "targetFile") ??
+    stringArg(args, "relative_workspace_path") ??
     stringArg(args, "filename")
   );
 }

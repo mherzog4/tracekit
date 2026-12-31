@@ -3,6 +3,8 @@ import { Chunk, Effect, Stream } from "effect";
 import type { NormalizedSession } from "../model/types";
 import { parseClaudeCodeSession } from "./claude-code";
 import { joinCodexSessions, parseCodexSession } from "./codex-cli";
+import { parseCursorSession } from "./cursor";
+import { parseDevinSession } from "./devin";
 import { discoverSessions, readSessionText, type DiscoverOptions, type DiscoveredSession } from "./discover";
 import { loadOpencodeSession } from "./opencode";
 import { linkPiParentSessions, parsePiSession } from "./pi";
@@ -116,5 +118,18 @@ export async function loadOne(
   if (harness === "codex-cli") {
     return parseCodexSession({ path, text });
   }
-  return parsePiSession({ path, text });
+  if (harness === "cursor") {
+    const subagents = [];
+    for (const subPath of relatedPaths.filter((item) => /\.(jsonl|txt)$/i.test(item))) {
+      subagents.push({ path: subPath, text: await readSessionText(subPath) });
+    }
+    return parseCursorSession({ path, text, subagents });
+  }
+  if (harness === "devin") {
+    return parseDevinSession({ path, text });
+  }
+  if (harness === "pi") {
+    return parsePiSession({ path, text });
+  }
+  throw new Error(`unsupported harness ${harness} for ${path}`);
 }

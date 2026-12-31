@@ -1,11 +1,14 @@
 export { parseClaudeCodeSession } from "./adapters/claude-code";
 export { parseCodexSession } from "./adapters/codex-cli";
 export { parsePiSession } from "./adapters/pi";
+export { parseCursorSession } from "./adapters/cursor";
+export { parseDevinSession } from "./adapters/devin";
 export { loadOpencodeSession, parseOpencodeLoaded } from "./adapters/opencode";
 export { HARNESS_NAMES } from "./adapters/registry";
 export { discoverSessions } from "./adapters/discover";
 export { loadDiscoveredSessions, loadDiscoveredSessionsDetailed, loadOne } from "./adapters/load";
-export { runIngest, runRebuildIndex } from "./ingest/pipeline";
+export { runIngest, runRebuildIndex, ingestOneSession } from "./ingest/pipeline";
+export { runHook, installHooks, uninstallHooks, printHookTemplates } from "./hooks/index";
 export { searchIndex, rebuildIndex, readCachedSessions, INDEX_SCHEMA_VERSION } from "./store/index-db";
 export { DETECTOR_SET_VERSION } from "./detectors/index";
 export { sessionToAtifJsonl, sessionsToAtifJsonl } from "./atif/document";

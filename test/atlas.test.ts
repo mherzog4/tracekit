@@ -231,6 +231,8 @@ describe("Harness Failure Atlas", () => {
     expect(planOut.run_count).toBe(150);
     expect(planOut.harnesses).toEqual(["claude-code", "codex-cli", "pi"]);
     expect(planOut.optional_harnesses).toContain("opencode");
+    expect(planOut.optional_harnesses).toContain("cursor");
+    expect(planOut.optional_harnesses).toContain("devin");
 
     const tasks = JSON.parse(await readFile(join(ROOT, "benchmarks/atlas/corpora/tasks.json"), "utf8"));
     expect(tasks.tasks).toHaveLength(50);
