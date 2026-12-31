@@ -80,6 +80,7 @@ function findChurnWindow(
   path: string,
 ): { edits: number; stepIds: number[]; actionIds: string[]; reason: string } | undefined {
   if (edits.length < EDIT_THRASH_MIN_EDITS) return undefined;
+  let best: { edits: number; stepIds: number[]; actionIds: string[]; reason: string } | undefined;
   for (let start = 0; start < edits.length; start += 1) {
     for (let end = start + EDIT_THRASH_MIN_EDITS - 1; end < edits.length; end += 1) {
       const slice = edits.slice(start, end + 1);
@@ -88,15 +89,16 @@ function findChurnWindow(
       if (!inWindow(first, last)) break;
       const reason = churnReason(slice, restores, failingTests, path);
       if (!reason) continue;
-      return {
+      const candidate = {
         edits: slice.length,
         stepIds: uniqueNumbers(slice.map((item) => item.stepId)),
         actionIds: slice.map((item) => item.action.actionId),
         reason,
       };
+      if (!best || candidate.edits > best.edits) best = candidate;
     }
   }
-  return undefined;
+  return best;
 }
 
 function inWindow(first: EditEvent, last: EditEvent): boolean {

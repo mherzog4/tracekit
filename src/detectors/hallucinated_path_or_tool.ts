@@ -3,7 +3,7 @@ import type { Detector, Finding, NormalizedSession } from "../model/types";
 import { actionFailed, normalizeClusterKey, pathOf } from "./pure";
 
 const MISSING_PATH =
-  /enoent|no such file or directory|cannot find (?:the )?(?:file|path|module)|file not found|path does not exist|is not recognized as an internal or external command|command not found/i;
+  /enoent|no such file or directory|cannot find (?:the )?(?:file|path|module)|file not found|file does not exist|path does not exist|is not recognized as an internal or external command|command not found/i;
 const UNKNOWN_TOOL = /unknown tool|no such tool|tool [^\n]{0,40} not found|is not a valid tool|unrecognized tool/i;
 
 export function detectHallucinatedPathOrTool(session: NormalizedSession): Finding[] {

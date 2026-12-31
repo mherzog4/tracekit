@@ -12,6 +12,7 @@ import { detectShellRetryLoop } from "../src/detectors/shell_retry_loop";
 import { detectSubagentOrphan } from "../src/detectors/subagent_orphan";
 import { detectTokenBurnNoProgress } from "../src/detectors/token_burn_no_progress";
 import { detectVerificationSkip } from "../src/detectors/verification_skip";
+import { isVerificationCommand } from "../src/model/helpers";
 import { DETECTOR_IDS } from "../src/model/types";
 import { checkDetectorPurity } from "../scripts/check-detector-purity";
 import { runBenchmark } from "../scripts/benchmark-detectors";
@@ -72,6 +73,18 @@ describe("pure detectors", () => {
     expect(detectShellRetryLoop(session)).toHaveLength(0);
   });
 
+  test("shell_retry_loop does not reset after a failed edit", () => {
+    const session = makeSession({
+      steps: [
+        step(1, "agent", "retry", [action("a1", "Bash", { command: "pytest" }, { errored: true, canonicalType: "shell_command" })]),
+        step(2, "agent", "retry", [action("a2", "Bash", { command: "pytest" }, { errored: true, canonicalType: "shell_command" })]),
+        step(3, "agent", "edit", [action("e1", "Edit", { path: "src/a.ts" }, { canonicalType: "file_write", errored: true })]),
+        step(4, "agent", "retry", [action("a3", "Bash", { command: "pytest" }, { errored: true, canonicalType: "shell_command" })]),
+      ],
+    });
+    expect(detectShellRetryLoop(session)).toHaveLength(1);
+  });
+
   test("edit_thrash requires churn evidence", () => {
     const progressive = makeSession({
       steps: [
@@ -91,6 +104,23 @@ describe("pure detectors", () => {
       ],
     });
     expect(detectEditThrash(churn)).toHaveLength(1);
+  });
+
+  test("edit_thrash reports high severity for five edits before a failing test", () => {
+    const session = makeSession({
+      steps: [
+        step(1, "agent", "edit", [action("a1", "Edit", { path: "src/a" }, { canonicalType: "file_write" })]),
+        step(2, "agent", "edit", [action("a2", "Edit", { path: "src/a" }, { canonicalType: "file_write" })]),
+        step(3, "agent", "edit", [action("a3", "Edit", { path: "src/a" }, { canonicalType: "file_write" })]),
+        step(4, "agent", "edit", [action("a4", "Edit", { path: "src/a" }, { canonicalType: "file_write" })]),
+        step(5, "agent", "edit", [action("a5", "Edit", { path: "src/a" }, { canonicalType: "file_write" })]),
+        step(6, "agent", "test", [action("t1", "Bash", { command: "bun test" }, { canonicalType: "shell_command", errored: true, exitCode: 1 })]),
+      ],
+    });
+    const findings = detectEditThrash(session);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe("high");
+    expect(findings[0]?.details?.["edits"]).toBe(5);
   });
 
   test("context_rot_post_compaction", () => {
@@ -138,6 +168,25 @@ describe("pure detectors", () => {
     expect(detectHallucinatedPathOrTool(session)).toHaveLength(0);
   });
 
+  test("hallucinated_path_or_tool flags failed reads that say file does not exist", () => {
+    const failed = makeSession({
+      steps: [
+        step(1, "agent", "read", [
+          action("a1", "Read", { path: "missing.py" }, { errored: true, outputText: "File does not exist. Note: your current working directory is /tmp/demo-app" }),
+        ]),
+      ],
+    });
+    expect(detectHallucinatedPathOrTool(failed)).toHaveLength(1);
+    const ok = makeSession({
+      steps: [
+        step(1, "agent", "read", [
+          action("a1", "Read", { path: "README.md" }, { outputText: "File does not exist is documented here" }),
+        ]),
+      ],
+    });
+    expect(detectHallucinatedPathOrTool(ok)).toHaveLength(0);
+  });
+
   test("verification_skip", () => {
     const session = makeSession({
       steps: [
@@ -171,6 +220,21 @@ describe("pure detectors", () => {
     expect(detectVerificationSkip(session)).toHaveLength(1);
   });
 
+  test("verification matcher accepts package scripts and rejects printed runner names", () => {
+    expect(isVerificationCommand("npm run lint")).toBe(true);
+    expect(isVerificationCommand("npm run test")).toBe(true);
+    expect(isVerificationCommand("bun run typecheck")).toBe(true);
+    expect(isVerificationCommand("echo pytest")).toBe(false);
+    expect(isVerificationCommand("cd src && pytest")).toBe(true);
+    const verified = makeSession({
+      steps: [
+        step(1, "agent", "write", [action("a1", "Write", { path: "src/a" }, { canonicalType: "file_write" })]),
+        step(2, "agent", "lint", [action("l1", "Bash", { command: "npm run lint" }, { canonicalType: "shell_command", exitCode: 0 })]),
+      ],
+    });
+    expect(detectVerificationSkip(verified)).toHaveLength(0);
+  });
+
   test("token_burn_no_progress", () => {
     const session = makeSession({
       steps: [
@@ -196,6 +260,17 @@ describe("pure detectors", () => {
     expect(detectTokenBurnNoProgress(session)).toHaveLength(0);
   });
 
+  test("token_burn_no_progress is not hidden by echo pytest", () => {
+    const session = makeSession({
+      steps: [
+        step(1, "agent", "stall", [action("e1", "Bash", { command: "echo pytest" }, { canonicalType: "shell_command", exitCode: 0 })], {
+          metrics: { inputTokens: 20000, outputTokens: 5000 },
+        }),
+      ],
+    });
+    expect(detectTokenBurnNoProgress(session)).toHaveLength(1);
+  });
+
   test("subagent_orphan", () => {
     const session = makeSession({
       steps: [
@@ -205,6 +280,75 @@ describe("pure detectors", () => {
       ],
     });
     expect(detectSubagentOrphan(session)).toHaveLength(1);
+  });
+
+  test("subagent_orphan ignores recovered children and unrelated later spawns", () => {
+    const recovered = makeSession({
+      trajectories: [
+        {
+          trajectoryId: "traj-1",
+          sessionId: "sess-1",
+          harness: "claude-code",
+          status: "completed",
+          sourcePath: "memory",
+          steps: [
+            step(1, "agent", "spawn", [action("s1", "Task", { prompt: "read auth" }, { canonicalType: "subagent", childTrajectoryId: "child-1" })]),
+            step(2, "agent", "using the analysis"),
+          ],
+        },
+        {
+          trajectoryId: "child-1",
+          sessionId: "sess-1",
+          harness: "claude-code",
+          parentTrajectoryId: "traj-1",
+          parentReason: "subagent",
+          status: "completed",
+          sourcePath: "memory/child",
+          steps: [
+            step(1, "agent", "miss", [action("r1", "Read", { path: "wrong.ts" }, { canonicalType: "file_read", errored: true, outputText: "ENOENT: no such file or directory" })]),
+            step(2, "agent", "found", [action("r2", "Read", { path: "src/auth.ts" }, { canonicalType: "file_read", outputText: "ok" })]),
+          ],
+        },
+      ],
+    });
+    expect(detectSubagentOrphan(recovered).filter((finding) => finding.clusterKey === "ignored-failed-child")).toHaveLength(0);
+
+    const ignored = makeSession({
+      trajectories: [
+        {
+          trajectoryId: "traj-1",
+          sessionId: "sess-1",
+          harness: "claude-code",
+          status: "completed",
+          sourcePath: "memory",
+          steps: [
+            step(1, "agent", "spawn", [action("s1", "Task", { prompt: "audit tests" }, { canonicalType: "subagent", childTrajectoryId: "child-1" })]),
+            step(2, "agent", "spawn docs", [action("s2", "Task", { prompt: "update documentation" }, { canonicalType: "subagent", childTrajectoryId: "child-2" })]),
+          ],
+        },
+        {
+          trajectoryId: "child-1",
+          sessionId: "sess-1",
+          harness: "claude-code",
+          parentTrajectoryId: "traj-1",
+          parentReason: "subagent",
+          status: "failed",
+          sourcePath: "memory/child",
+          steps: [step(1, "agent", "failed", [action("c1", "Bash", { command: "pytest" }, { canonicalType: "shell_command", errored: true, exitCode: 1 })])],
+        },
+        {
+          trajectoryId: "child-2",
+          sessionId: "sess-1",
+          harness: "claude-code",
+          parentTrajectoryId: "traj-1",
+          parentReason: "subagent",
+          status: "completed",
+          sourcePath: "memory/child2",
+          steps: [step(1, "agent", "docs done")],
+        },
+      ],
+    });
+    expect(detectSubagentOrphan(ignored).some((finding) => finding.clusterKey === "ignored-failed-child")).toBe(true);
   });
 
   test("human_bailout", () => {

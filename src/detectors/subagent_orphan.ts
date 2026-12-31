@@ -1,6 +1,6 @@
 import { findingId } from "../model/helpers";
-import type { Detector, Finding, NormalizedSession, NormalizedTrajectory } from "../model/types";
-import { actionFailed, normalizeClusterKey } from "./pure";
+import type { Detector, Finding, NormalizedAction, NormalizedSession, NormalizedTrajectory } from "../model/types";
+import { actionFailed, jaccard, normalizeClusterKey } from "./pure";
 
 const SUBAGENT_TOOLS = new Set(["task", "agent", "spawn_agent", "subagent"]);
 const ACKNOWLEDGE_FAILURE = /\b(?:fail(?:ed|ure)?|error|retry|unsuccessful|could not|couldn't|ignored)\b/i;
@@ -51,7 +51,7 @@ export function detectSubagentOrphan(session: NormalizedSession): Finding[] {
           continue;
         }
         claimed.add(child.trajectoryId);
-        if (childFailed(child) && parentIgnoredFailure(trajectory, step.stepId, child)) {
+        if (childFailed(child) && parentIgnoredFailure(trajectory, step.stepId, child, action)) {
           findings.push({
             id: findingId("subagent_orphan", trajectory.trajectoryId, [step.stepId], "ignored-failed-child"),
             detector: "subagent_orphan",
@@ -94,23 +94,46 @@ function findChild(session: NormalizedSession, childId: string): NormalizedTraje
 
 function childFailed(child: NormalizedTrajectory): boolean {
   if (child.status && /fail|error|cancel/i.test(child.status)) return true;
-  return child.steps.some((step) => step.actions.some(actionFailed) || /error|fail/i.test(step.stopReason ?? ""));
+  const last = child.steps[child.steps.length - 1];
+  if (!last) return false;
+  if (/error|fail/i.test(last.stopReason ?? "")) return true;
+  const lastAction = last.actions[last.actions.length - 1];
+  return Boolean(lastAction && actionFailed(lastAction));
 }
 
 function parentIgnoredFailure(
   parent: NormalizedTrajectory,
   spawnStepId: number,
   child: NormalizedTrajectory,
+  spawn: NormalizedAction,
 ): boolean {
   const later = parent.steps.filter((step) => step.stepId > spawnStepId);
   if (later.length === 0) return false;
+  const originalPrompt = spawnPrompt(spawn);
   const mentioned = later.some(
     (step) =>
       ACKNOWLEDGE_FAILURE.test(step.text) ||
       step.text.includes(child.trajectoryId) ||
-      step.actions.some((action) => action.canonicalType === "subagent" || SUBAGENT_TOOLS.has(action.name.toLowerCase())),
+      step.actions.some((action) => isRelatedRetry(action, originalPrompt, child)),
   );
   return !mentioned;
+}
+
+function spawnPrompt(action: NormalizedAction): string {
+  for (const key of ["prompt", "description", "task", "instruction"]) {
+    const value = action.arguments[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
+
+function isRelatedRetry(action: NormalizedAction, originalPrompt: string, child: NormalizedTrajectory): boolean {
+  const isSpawn = action.canonicalType === "subagent" || SUBAGENT_TOOLS.has(action.name.toLowerCase());
+  if (!isSpawn) return false;
+  if (action.childTrajectoryId && action.childTrajectoryId === child.trajectoryId) return true;
+  const nextPrompt = spawnPrompt(action);
+  if (!originalPrompt || !nextPrompt) return false;
+  return jaccard(originalPrompt, nextPrompt) >= 0.4;
 }
 
 export const subagentOrphanDetector: Detector = {

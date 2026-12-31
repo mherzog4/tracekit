@@ -1,4 +1,11 @@
-import { actionCommand, actionPath, isEditAction, isShellAction, normalizeCommand } from "../model/helpers";
+import {
+  actionCommand,
+  actionPath,
+  isEditAction,
+  isShellAction,
+  isVerificationCommand,
+  normalizeCommand,
+} from "../model/helpers";
 import type { NormalizedAction, NormalizedStep } from "../model/types";
 
 export const SHELL_RETRY_MIN_REPEATS = 3;
@@ -106,21 +113,6 @@ export function normalizeClusterKey(key: string): string {
   return value.length > 0 ? value : key.trim().toLowerCase();
 }
 
-const VERIFICATION_COMMAND =
-  /(?:^|[;&|]\s*|\s)(?:(?:npx|pnpm|yarn|bunx|uvx)\s+)?(?:pytest|py\.test|vitest|jest|mocha|eslint|ruff|mypy|pyright|biome(?:\s+check)?|tsc|typecheck|cargo\s+test|go\s+test|mvn\s+test|gradle(?:w)?\s+test|npm\s+test|pnpm\s+test|yarn\s+test|bun\s+test|python(?:3)?\s+-m\s+pytest|make\s+test|just\s+test)(?:\s|$)/i;
-
-const NON_VERIFICATION_TEST_WORD =
-  /\b(?:cat|less|head|tail|ls|echo|git\s+(?:add|commit|diff|status)|mkdir|touch|cp|mv)\b/i;
-
-export function isVerificationCommand(command: string): boolean {
-  const normalized = command.replace(/\s+/g, " ").trim();
-  if (!normalized) return false;
-  if (NON_VERIFICATION_TEST_WORD.test(normalized) && !VERIFICATION_COMMAND.test(normalized)) {
-    return false;
-  }
-  return VERIFICATION_COMMAND.test(normalized);
-}
-
 export function isVerificationAction(action: NormalizedAction): boolean {
   if (!isShellAction(action)) return false;
   const command = commandOf(action);
@@ -168,4 +160,4 @@ function firstString(args: Record<string, unknown>, keys: string[]): string | un
   return undefined;
 }
 
-export { isEditAction, isShellAction, normalizeCommand };
+export { isEditAction, isShellAction, isVerificationCommand, normalizeCommand };

@@ -102,12 +102,63 @@ export function isEditAction(action: NormalizedAction): boolean {
   );
 }
 
+const VERIFICATION_RUNNERS = new Set([
+  "pytest",
+  "py.test",
+  "vitest",
+  "jest",
+  "mocha",
+  "eslint",
+  "ruff",
+  "mypy",
+  "pyright",
+  "tsc",
+  "typecheck",
+]);
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const PACKAGE_WRAPPERS = new Set(["npx", "bunx", "uvx"]);
+const COMMAND_PREFIXES = new Set(["sudo", "command", "time", "env"]);
+const VERIFICATION_SCRIPTS = /^(?:test|lint|typecheck|check|tsc)(?::[\w.-]+)?$/i;
+
 export function isVerificationCommand(command: string): boolean {
-  const normalized = command.replace(/\s+/g, " ").trim();
-  if (!normalized) return false;
-  return /(?:^|[;&|]\s*|\s)(?:(?:npx|pnpm|yarn|bunx|uvx)\s+)?(?:pytest|py\.test|vitest|jest|mocha|eslint|ruff|mypy|pyright|biome(?:\s+check)?|tsc|typecheck|cargo\s+test|go\s+test|mvn\s+test|gradle(?:w)?\s+test|npm\s+test|pnpm\s+test|yarn\s+test|bun\s+test|python(?:3)?\s+-m\s+pytest|make\s+test|just\s+test)(?:\s|$)/i.test(
-    normalized,
-  );
+  return splitShellSegments(command).some(segmentIsVerification);
+}
+
+function splitShellSegments(command: string): string[] {
+  return command
+    .split(/(?:&&|\|\||[;|])/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+function segmentIsVerification(segment: string): boolean {
+  const tokens = tokenizeShell(segment);
+  while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
+  while (tokens[0] && COMMAND_PREFIXES.has(tokens[0].toLowerCase())) tokens.shift();
+  if (tokens[0] && PACKAGE_WRAPPERS.has(tokens[0].toLowerCase())) tokens.shift();
+  const cmd = tokens[0]?.toLowerCase();
+  if (!cmd) return false;
+  if (VERIFICATION_RUNNERS.has(cmd)) return true;
+  if (cmd === "biome" && tokens[1]?.toLowerCase() === "check") return true;
+  if (PACKAGE_MANAGERS.has(cmd)) {
+    const second = tokens[1]?.toLowerCase();
+    if (second === "test") return true;
+    if (second === "run" && tokens[2] && VERIFICATION_SCRIPTS.test(tokens[2])) return true;
+    if ((cmd === "yarn" || cmd === "pnpm") && second && VERIFICATION_SCRIPTS.test(second)) return true;
+  }
+  if ((cmd === "cargo" || cmd === "go" || cmd === "mvn") && tokens[1]?.toLowerCase() === "test") return true;
+  if ((cmd === "gradle" || cmd === "gradlew" || cmd === "./gradlew") && tokens[1]?.toLowerCase() === "test") {
+    return true;
+  }
+  if ((cmd === "python" || cmd === "python3") && tokens[1] === "-m" && tokens[2]?.toLowerCase() === "pytest") {
+    return true;
+  }
+  if ((cmd === "make" || cmd === "just") && tokens[1]?.toLowerCase() === "test") return true;
+  return false;
+}
+
+function tokenizeShell(segment: string): string[] {
+  return (segment.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []).map((token) => token.replace(/^['"]|['"]$/g, ""));
 }
 
 export function tokenTotal(step: NormalizedStep): number {

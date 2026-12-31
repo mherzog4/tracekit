@@ -50,7 +50,7 @@ export function detectShellRetryLoop(session: NormalizedSession): Finding[] {
     for (const step of trajectory.steps) {
       for (const action of step.actions) {
         if (isEditAction(action)) {
-          flush();
+          if (!actionFailed(action)) flush();
           continue;
         }
         if (!isShellAction(action)) continue;
