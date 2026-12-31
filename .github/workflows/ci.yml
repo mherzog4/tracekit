@@ -39,6 +39,8 @@ jobs:
         run: bun test test/atif-schema.test.ts
       - name: Detector purity
         run: bun run check:detectors
+      - name: Docs drift
+        run: bun run check:docs
       - name: Detector precision/recall benchmark
         run: bun run benchmark:detectors
       - name: Build Node CLI bundle
@@ -93,6 +95,8 @@ jobs:
         run: bun test test/atif-schema.test.ts
       - name: Detector purity
         run: bun run check:detectors
+      - name: Docs drift
+        run: bun run check:docs
       - name: Detector precision/recall benchmark
         run: bun run benchmark:detectors
       - name: Build Node CLI bundle
