@@ -22,4 +22,5 @@ export { sessionsToSftJsonl, sessionsToSftExamples } from "./export/sft";
 export { sessionsToDpoJsonl, sessionsToDpoPairs } from "./export/dpo";
 export { writeHarborTasks, evalCaseToHarborTask } from "./export/harbor";
 export { validateEvalJsonl, validateSftJsonl, validateDpoJsonl } from "./export/schema";
+export { runAtlas, loadAtlasSessions, checkAtlasRedaction, verifyAtlasOutput, buildAtlasMetrics } from "./atlas/index";
 export type * from "./model/types";

@@ -1,0 +1,67 @@
+name: Detector proposal
+description: Propose a new deterministic failure-mode detector or a change to an existing one.
+title: "[detector]: "
+labels: ["area:detectors"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Detectors are pure TypeScript functions over a normalized session.
+        See CONTRIBUTING.md for the implementation guide.
+        Do not attach real session logs.
+  - type: input
+    id: detector_id
+    attributes:
+      label: Detector id
+      description: snake_case id, for example `repeated_read_loop`.
+      placeholder: repeated_read_loop
+    validations:
+      required: true
+  - type: textarea
+    id: definition
+    attributes:
+      label: Definition
+      description: What failure mode should fire, and what should not.
+    validations:
+      required: true
+  - type: textarea
+    id: thresholds
+    attributes:
+      label: Thresholds and severity
+      description: Numeric thresholds, windows, and severity rules.
+    validations:
+      required: true
+  - type: checkboxes
+    id: harnesses
+    attributes:
+      label: Harnesses
+      options:
+        - label: Claude Code
+        - label: Codex CLI
+        - label: pi
+        - label: Other / ATIF import
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Anonymized examples
+      description: Positive, negative, and boundary cases. Use synthetic or anonymized snippets only.
+    validations:
+      required: true
+  - type: textarea
+    id: clustering
+    attributes:
+      label: Cluster key
+      description: What evidence should group findings together after path, id, and number normalization.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: The detector can be implemented as a deterministic pure function with no I/O, clocks, or Effect imports.
+          required: true
+        - label: Examples are synthetic or anonymized. No real session data is attached.
+          required: true

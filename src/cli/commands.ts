@@ -6,6 +6,10 @@ import { sessionsToAtifJsonl } from "../atif/document";
 import { loadAtifSessions, looksLikeAtifJsonl, readAtifInput, validateAtifInput } from "../atif/load";
 import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
+import { atlasFixturePaths, loadAtlasSessions } from "../atlas/load";
+import { parseConsent, runAtlas } from "../atlas/pipeline";
+import { verifyAtlasOutput } from "../atlas/redaction";
+import type { AtlasCorpusKind } from "../atlas/types";
 import { runDetectors } from "../detectors/index";
 import { sessionsToDpoJsonl } from "../export/dpo";
 import { sessionsToEvalCases, sessionsToEvalJsonl } from "../export/evals";
@@ -304,8 +308,77 @@ export const validateCommand = Command.make(
     }),
 );
 
+export const atlasCommand = Command.make(
+  "atlas",
+  {
+    in: Options.text("in").pipe(Options.optional),
+    path: pathOption,
+    out: Options.text("out").pipe(Options.withDefault("atlas-out")),
+    fixture: Options.boolean("fixture").pipe(Options.withDefault(false)),
+    corpus: Options.choice("corpus", ["fixture", "local-sessions", "comparable-tasks"] as const).pipe(
+      Options.optional,
+    ),
+    consent: Options.text("consent").pipe(Options.optional),
+    exclude: Options.text("exclude").pipe(Options.repeated),
+    excludeFile: Options.text("exclude-file").pipe(Options.optional),
+    acceptExclusions: Options.boolean("accept-exclusions").pipe(Options.withDefault(false)),
+    reviewExclusions: Options.boolean("review-exclusions").pipe(Options.withDefault(false)),
+    checkRedaction: Options.boolean("check-redaction").pipe(Options.withDefault(false)),
+    publish: Options.boolean("publish").pipe(Options.withDefault(false)),
+    priceTable: priceTableOption,
+    json: jsonOption,
+    quiet: quietOption,
+  },
+  (opts) =>
+    runCli(opts.json, async () => {
+      if (opts.checkRedaction) {
+        if (Option.isNone(opts.in)) throw usageError("atlas --check-redaction requires --in <atlas-out-dir>");
+        const result = await verifyAtlasOutput(opts.in.value);
+        await ConsoleLog(JSON.stringify({ command: "atlas", check_redaction: true, in: opts.in.value, ...result }, null, 2));
+        if (!result.ok) process.exitCode = EXIT.invalidData;
+        return;
+      }
+      if (opts.publish) {
+        throw usageError(
+          "publishing a Hugging Face dataset requires a separate explicit opt-in after local generation and manual redaction review; this command only writes a local dataset",
+        );
+      }
+      if (Option.isNone(opts.consent)) {
+        throw usageError("atlas requires --consent personal|permitted");
+      }
+      const consent = parseConsent(opts.consent.value);
+      const corpusKind: AtlasCorpusKind = Option.isSome(opts.corpus)
+        ? opts.corpus.value
+        : opts.fixture
+          ? "fixture"
+          : "local-sessions";
+      const fixture = opts.fixture ? await atlasFixturePaths() : undefined;
+      const sessions = await loadAtlasSessions({
+        fixture: opts.fixture,
+        paths: opts.path.length > 0 ? [...opts.path] : undefined,
+        input: Option.isSome(opts.in) ? opts.in.value : undefined,
+      });
+      const table = await loadPriceTable(opts.priceTable);
+      const result = await runAtlas({
+        sessions,
+        outDir: opts.out,
+        consent,
+        corpusKind,
+        exclusions: [...opts.exclude],
+        exclusionFile: Option.isSome(opts.excludeFile)
+          ? opts.excludeFile.value
+          : fixture?.exclusions,
+        acceptExclusions: opts.acceptExclusions,
+        reviewOnly: opts.reviewExclusions || !opts.acceptExclusions,
+        priceTable: table,
+        publish: opts.publish,
+      });
+      await ConsoleLog(JSON.stringify(result, null, 2));
+    }),
+);
+
 export const rootCommand = Command.make("tracekit").pipe(
-  Command.withSubcommands([ingestCommand, reportCommand, exportCommand, validateCommand]),
+  Command.withSubcommands([ingestCommand, reportCommand, exportCommand, validateCommand, atlasCommand]),
 );
 
 function runCli(json: boolean, fn: () => Promise<void>) {

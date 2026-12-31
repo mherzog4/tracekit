@@ -1,0 +1,69 @@
+name: Bug report
+description: Report incorrect ingest, detection, redaction, export, or CLI behavior.
+title: "[bug]: "
+labels: ["area:cli"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste real session logs, secrets, or unredacted exports.
+        For redaction leaks, follow SECURITY.md instead of this issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened, and what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI
+        - Ingest / adapters
+        - Detectors / report
+        - ATIF validation
+        - Redaction / export
+        - Packaging / install
+        - Docs
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: TraceKit version
+      description: Output of `tracekit --version` or the git SHA.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: Commands and an anonymized fixture or steps. Strip secrets and home paths.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include exit code and redacted stdout/stderr.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: This report does not include real session data, secrets, or unredacted exports.
+          required: true
+        - label: I searched existing issues for a duplicate.
+          required: true
