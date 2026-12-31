@@ -1,5 +1,6 @@
-import { findingId, isEditAction, isShellAction, isVerificationCommand } from "../model/helpers";
+import { findingId } from "../model/helpers";
 import type { Detector, Finding, NormalizedSession } from "../model/types";
+import { isEditAction, isVerificationAction } from "./pure";
 
 export function detectVerificationSkip(session: NormalizedSession): Finding[] {
   const findings: Finding[] = [];
@@ -9,14 +10,14 @@ export function detectVerificationSkip(session: NormalizedSession): Finding[] {
     let verifiedAfterEdit = false;
     const editSteps: number[] = [];
     for (const step of trajectory.steps) {
-      const edited = step.actions.some(isEditAction);
-      if (edited) {
-        lastEditStep = step.stepId;
-        editSteps.push(step.stepId);
-        verifiedAfterEdit = false;
-      }
       for (const action of step.actions) {
-        if (isShellAction(action) && action.command && isVerificationCommand(action.command)) {
+        if (isEditAction(action)) {
+          lastEditStep = step.stepId;
+          editSteps.push(step.stepId);
+          verifiedAfterEdit = false;
+          continue;
+        }
+        if (lastEditStep !== undefined && isVerificationAction(action)) {
           verifiedAfterEdit = true;
         }
       }
