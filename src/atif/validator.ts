@@ -5,6 +5,7 @@ import {
   ATIF_DOCUMENT_TYPE_TRAJECTORIES,
   ATIF_SCHEMA_VERSION,
 } from "./constants";
+import { validateOfficialAtifRecord } from "./official-schema";
 import {
   AtifRecord,
   isExtensionNamespace,
@@ -77,7 +78,17 @@ export function validateAtifJsonl(
       });
       continue;
     }
-    records.push(decoded.right);
+    if (strict) {
+      const official = validateOfficialAtifRecord(parsed);
+      if (official) {
+        issues.push({
+          line: lineNo,
+          code: "official_schema",
+          message: official,
+        });
+      }
+    }
+    records.push(parsed as AtifRecord);
   }
 
   if (records.length === 0) {

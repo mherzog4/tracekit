@@ -1,10 +1,12 @@
-import { Command, Options } from "@effect/cli";
+import { Args, Command, Options } from "@effect/cli";
 import { FileSystem } from "@effect/platform";
 import { Console, Effect, Option } from "effect";
 import { readFile, stat } from "node:fs/promises";
 import { loadDiscoveredSessions } from "../adapters/load";
+import { collectReferencedBlobs, writeAtifTarZst } from "../atif/archive";
 import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../atif/document";
-import { sessionsFromAtifJsonl } from "../atif/from-atif";
+import { loadAtifSessions, looksLikeAtifJsonl, readAtifInput, validateAtifInput } from "../atif/load";
+import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
 import { sessionsToEvalJsonl } from "../export/evals";
@@ -126,8 +128,10 @@ export const exportCommand = Command.make(
         return yield* Effect.fail(new Error("export requires --format atif|evals"));
       }
       const fs = yield* FileSystem.FileSystem;
-      const sessions = yield* loadSessions(input);
+      const loaded = yield* loadExportInput(input);
+      const sessions = loaded.sessions;
       const shouldRedact = !noRedact;
+      const archiveOut = Option.isSome(out) && out.value.endsWith(".atif.tar.zst");
       let body = "";
       if (format.value === "atif") {
         body = sessionsToAtifJsonl(
@@ -144,7 +148,18 @@ export const exportCommand = Command.make(
       }
       const redaction = shouldRedact ? redactJsonl(body) : { text: body, hits: [] };
       body = redaction.text;
+      let blobs: ReturnType<typeof applyAtifPreviews>["blobs"] = [];
       if (format.value === "atif") {
+        const preview = applyAtifPreviews(body, { archiveBlobs: archiveOut });
+        body = preview.jsonl;
+        blobs = preview.blobs;
+        if (archiveOut && loaded.blobs.size > 0) {
+          const carried = collectReferencedBlobs(body, loaded.blobs);
+          const seen = new Set(blobs.map((blob) => blob.hex));
+          for (const blob of carried) {
+            if (!seen.has(blob.hex)) blobs.push(blob);
+          }
+        }
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
           return yield* Effect.fail(
@@ -153,7 +168,12 @@ export const exportCommand = Command.make(
         }
       }
       if (Option.isSome(out)) {
-        yield* fs.writeFileString(out.value, body);
+        if (archiveOut) {
+          const archive = writeAtifTarZst(body, blobs);
+          yield* fs.writeFile(out.value, archive);
+        } else {
+          yield* fs.writeFileString(out.value, body);
+        }
         yield* Console.log(
           JSON.stringify({
             ok: true,
@@ -162,6 +182,7 @@ export const exportCommand = Command.make(
             out: out.value,
             redacted: shouldRedact,
             session_count: sessions.length,
+            archive: archiveOut,
             redaction: summarizeHits(redaction.hits),
           }),
         );
@@ -171,21 +192,84 @@ export const exportCommand = Command.make(
     }),
 );
 
+export const validateCommand = Command.make(
+  "validate",
+  {
+    file: Args.text({ name: "file" }),
+    json: Options.boolean("json").pipe(Options.withDefault(false)),
+    maxDecompressedBytes: Options.integer("max-decompressed-bytes").pipe(Options.optional),
+  },
+  ({ file, json, maxDecompressedBytes }) =>
+    Effect.gen(function* () {
+      const loaded = yield* Effect.tryPromise({
+        try: () =>
+          readAtifInput(file, {
+            maxDecompressedBytes: Option.isSome(maxDecompressedBytes)
+              ? maxDecompressedBytes.value
+              : undefined,
+          }),
+        catch: (error) => new Error(`failed to read ${file}: ${String(error)}`),
+      });
+      const result = validateAtifInput(loaded.jsonl);
+      if (json) {
+        yield* Console.log(
+          JSON.stringify(
+            {
+              ok: result.ok,
+              file,
+              document_type: loaded.documentType ?? result.documentType,
+              issues: result.issues,
+            },
+            null,
+            2,
+          ),
+        );
+      } else if (result.ok) {
+        yield* Console.log(`ok ${file} (${loaded.documentType ?? result.documentType ?? "unknown"})`);
+      } else {
+        for (const issue of result.issues) {
+          yield* Console.log(`${file}:${issue.line}: ${issue.code}: ${issue.message}`);
+        }
+      }
+      if (!result.ok) {
+        return yield* Effect.fail(new Error(`ATIF validation failed for ${file}`));
+      }
+    }),
+);
+
 export const rootCommand = Command.make("tracekit").pipe(
-  Command.withSubcommands([ingestCommand, reportCommand, exportCommand]),
+  Command.withSubcommands([ingestCommand, reportCommand, exportCommand, validateCommand]),
 );
 
 function loadSessions(input: string) {
   return Effect.tryPromise({
-    try: async () => {
-      if (input.endsWith(".atif.jsonl") || input.endsWith(".jsonl")) {
-        const text = await readFile(input, "utf8");
-        return sessionsFromAtifJsonl(text, input);
-      }
-      return readStore(input);
-    },
+    try: async () => (await loadExportInputPromise(input)).sessions,
     catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
   });
+}
+
+function loadExportInput(input: string) {
+  return Effect.tryPromise({
+    try: () => loadExportInputPromise(input),
+    catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
+  });
+}
+
+async function loadExportInputPromise(
+  input: string,
+): Promise<{ sessions: NormalizedSession[]; blobs: Map<string, Uint8Array> }> {
+  if (input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")) {
+    const loaded = await readAtifInput(input);
+    return { sessions: await loadAtifSessions(input), blobs: loaded.blobs };
+  }
+  const info = await stat(input).catch(() => undefined);
+  if (info?.isFile()) {
+    const text = await readFile(input, "utf8");
+    if (looksLikeAtifJsonl(text) || input.endsWith(".jsonl") || input.endsWith(".atif.jsonl") || input.endsWith(".atif-e.jsonl")) {
+      return { sessions: await loadAtifSessions(input), blobs: new Map() };
+    }
+  }
+  return { sessions: await readStore(input), blobs: new Map() };
 }
 
 function checkExistingExport(input: string) {
@@ -196,7 +280,10 @@ function checkExistingExport(input: string) {
       if (info.isDirectory()) {
         throw new Error("--check-redaction requires an ATIF export file, not a store directory");
       }
-      const text = await readFile(input, "utf8");
+      const text =
+        input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")
+          ? (await readAtifInput(input)).jsonl
+          : await readFile(input, "utf8");
       const findings = scanJsonl(text);
       return {
         ok: findings.length === 0,

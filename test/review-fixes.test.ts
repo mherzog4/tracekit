@@ -26,12 +26,15 @@ describe("review fixes", () => {
     expect(sessionsFromAtifJsonl(jsonl)).toHaveLength(2);
   });
 
-  test("rejects ATIF events documents instead of returning an empty report", () => {
+  test("consolidates ATIF events documents for report and export", () => {
     const events = [
       '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}',
       '{"type":"event","trajectory_id":"t1","event":{"event_id":"e1","timestamp":"2026-10-30T10:00:00Z","step":{"source":"user","content":[{"text":"hi"}]}}}',
     ].join("\n");
-    expect(() => sessionsFromAtifJsonl(events)).toThrow(/events documents are not supported/);
+    const sessions = sessionsFromAtifJsonl(events);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.trajectories[0]?.steps[0]?.text).toBe("hi");
+    expect(sessions[0]?.harness).toBe("unknown");
   });
 
   test("discovers Claude transcripts from a project directory", async () => {

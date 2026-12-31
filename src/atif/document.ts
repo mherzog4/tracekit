@@ -1,11 +1,17 @@
-import { canonicalOverlay } from "../adapters/canonical-fill";
 import type { Finding, Metrics, NormalizedSession, NormalizedTrajectory } from "../model/types";
+import { canonicalOverlay } from "./canonical";
 import {
   ATIF_DOCUMENT_TYPE_TRAJECTORIES,
   ATIF_SCHEMA_VERSION,
   TRACEKIT_FAILURES_NAMESPACE,
   TRACEKIT_SESSION_NAMESPACE,
 } from "./constants";
+import {
+  getActionPreserve,
+  getPreserve,
+  getStepPreserve,
+  getTrajectoryPreserve,
+} from "./preserve";
 
 export function sessionToAtifJsonl(
   session: NormalizedSession,
@@ -25,12 +31,14 @@ export function sessionsToAtifJsonl(
 
   for (const entry of entries) {
     const trajectories = orderTrajectories(entry.session.trajectories);
+    const sessionMetrics = sessionFinalMetrics(trajectories);
     manifestSessions.push({
       type: "session",
       session_id: entry.session.sessionId,
       session: {
         start_time: trajectories[0]?.startTime,
         end_time: trajectories[trajectories.length - 1]?.endTime,
+        final_metrics: sessionMetrics,
       },
     });
     for (const trajectory of trajectories) {
@@ -70,13 +78,17 @@ export function sessionsToAtifJsonl(
     const session = entry.session;
     const findings = entry.findings ?? [];
     const trajectories = orderTrajectories(session.trajectories);
+    const preserved = getPreserve(session);
     records.push({
       type: "session",
       session_id: session.sessionId,
       session: {
-        start_time: trajectories[0]?.startTime,
-        end_time: trajectories[trajectories.length - 1]?.endTime,
+        ...(preserved?.session ?? {}),
+        start_time: trajectories[0]?.startTime ?? preserved?.session?.["start_time"],
+        end_time: lastEnd(trajectories) ?? preserved?.session?.["end_time"],
+        final_metrics: sessionFinalMetrics(trajectories),
         extensions: {
+          ...asObject(preserved?.session?.["extensions"]),
           [TRACEKIT_SESSION_NAMESPACE]: {
             harness: session.harness,
             source_path: session.sourcePath,
@@ -96,6 +108,11 @@ export function sessionsToAtifJsonl(
           step: stepRecord(step, trajectory),
         });
       }
+    }
+
+    const preservedExtensions = preserved?.extensions ?? [];
+    for (const extension of preservedExtensions) {
+      records.push(extension);
     }
 
     if (findings.length > 0) {
@@ -130,6 +147,7 @@ function trajectoryRecord(
   trajectory: NormalizedTrajectory,
   all: NormalizedTrajectory[],
 ): unknown {
+  const preserved = getTrajectoryPreserve(trajectory)?.raw;
   const ancestors = ancestorIds(trajectory, all);
   const children =
     trajectory.childTrajectoryIds ??
@@ -139,6 +157,7 @@ function trajectoryRecord(
     session_id: session.sessionId,
     trajectory_id: trajectory.trajectoryId,
     trajectory: {
+      ...(preserved ?? {}),
       ...(trajectory.parentTrajectoryId
         ? { parent_trajectory_id: trajectory.parentTrajectoryId }
         : {}),
@@ -154,13 +173,14 @@ function trajectoryRecord(
       start_time: trajectory.startTime,
       end_time: trajectory.endTime,
       agent: {
+        ...(asObject(preserved?.["agent"]) ?? {}),
         name: trajectory.agentName ?? session.harness,
-        ...(trajectory.model ? { model: { name: trajectory.model } } : {}),
+        ...(trajectory.model ? { model: { ...(asObject(asObject(preserved?.["agent"])?.["model"]) ?? {}), name: trajectory.model } } : {}),
       },
-      environments: trajectory.cwd ? [{ cwd: trajectory.cwd }] : undefined,
+      environments: trajectory.cwd ? [{ ...(asObject((preserved?.["environments"] as unknown[] | undefined)?.[0]) ?? {}), cwd: trajectory.cwd }] : preserved?.["environments"],
       step_count: trajectory.steps.length,
       first_step_id: trajectory.steps[0]?.stepId ?? (trajectory.steps.length === 0 ? undefined : 1),
-      final_metrics: rollup(trajectory),
+      final_metrics: rollup(trajectory, false),
     },
   };
 }
@@ -169,6 +189,16 @@ function stepRecord(
   step: NormalizedTrajectory["steps"][number],
   trajectory: NormalizedTrajectory,
 ): unknown {
+  const preserved = getStepPreserve(step);
+  if (preserved?.raw) {
+    const raw = structuredClone(preserved.raw);
+    raw["step_id"] = step.stepId;
+    raw["source"] = step.source;
+    if (step.originalTrajectoryId) raw["original_trajectory_id"] = step.originalTrajectoryId;
+    if (step.originalTrajectoryReason) raw["original_trajectory_reason"] = step.originalTrajectoryReason;
+    return raw;
+  }
+
   const content: unknown[] = [];
   if (step.reasoning) {
     content.push({ type: "reasoning", reasoning: { text: step.reasoning } });
@@ -192,19 +222,32 @@ function stepRecord(
     ...(content.length > 0 ? { content } : {}),
     ...(step.actions.length > 0
       ? {
-          actions: step.actions.map((action) => ({
-            action_id: action.actionId,
-            type: "tool",
-            name: action.name,
-            arguments: action.arguments,
-            errored: action.errored,
-            ...(action.outputText
-              ? { output: [{ type: "text", text: action.outputText }] }
-              : {}),
-            ...(canonicalOverlay(action, trajectory.cwd)
-              ? { canonical: canonicalOverlay(action, trajectory.cwd) }
-              : {}),
-          })),
+          actions: step.actions.map((action) => {
+            const preservedAction = getActionPreserve(action);
+            if (preservedAction?.raw) return structuredClone(preservedAction.raw);
+            const overlay = canonicalOverlay(
+              {
+                name: action.name,
+                arguments: action.arguments,
+                exitCode: action.exitCode,
+                childTrajectoryId: action.childTrajectoryId,
+              },
+              trajectory.cwd,
+            );
+            return {
+              action_id: action.actionId,
+              type: "tool",
+              name: action.name,
+              arguments: action.arguments,
+              errored: action.errored,
+              ...(action.outputText
+                ? { output: [{ type: "text", text: action.outputText }] }
+                : {}),
+              ...(overlay ? { canonical: overlay } : {}),
+              ...(step.endTime ? { end_time: step.endTime } : {}),
+              ...(step.startTime ? { start_time: step.startTime } : {}),
+            };
+          }),
         }
       : {}),
     ...(step.compaction
@@ -246,7 +289,27 @@ function metricsToAtif(metrics: Metrics): Record<string, unknown> {
   };
 }
 
-function rollup(trajectory: NormalizedTrajectory): Record<string, unknown> {
+export function sessionFinalMetrics(trajectories: NormalizedTrajectory[]): Record<string, unknown> {
+  const native: NormalizedTrajectory = {
+    trajectoryId: "session",
+    sessionId: "session",
+    harness: "unknown",
+    sourcePath: "memory",
+    steps: trajectories.flatMap((trajectory) =>
+      trajectory.steps.filter((step) => step.originalTrajectoryId == null),
+    ),
+  };
+  const start = trajectories.map((item) => item.startTime).filter(Boolean).sort()[0];
+  const end = trajectories.map((item) => item.endTime).filter(Boolean).sort().at(-1);
+  return rollup(native, false, start, end);
+}
+
+function rollup(
+  trajectory: NormalizedTrajectory,
+  _nativeOnly: boolean,
+  start = trajectory.startTime,
+  end = trajectory.endTime,
+): Record<string, unknown> {
   let input = 0;
   let output = 0;
   let cacheRead = 0;
@@ -269,6 +332,10 @@ function rollup(trajectory: NormalizedTrajectory): Record<string, unknown> {
     if (step.metrics.costUsd === undefined) hasCost = false;
     else cost += step.metrics.costUsd;
   }
+  const duration =
+    start && end && !Number.isNaN(Date.parse(start)) && !Number.isNaN(Date.parse(end))
+      ? Math.max(0, Date.parse(end) - Date.parse(start))
+      : undefined;
   return {
     total_input_tokens: input,
     total_output_tokens: output,
@@ -277,6 +344,7 @@ function rollup(trajectory: NormalizedTrajectory): Record<string, unknown> {
     total_reasoning_tokens: reasoning,
     total_steps: trajectory.steps.length,
     total_llm_calls: llm,
+    ...(duration !== undefined ? { total_duration_ms: duration } : {}),
     ...(hasCost && llm > 0 ? { total_cost_usd: cost, cost_source: "reported" } : {}),
   };
 }
@@ -307,4 +375,14 @@ function orderTrajectories(trajectories: NormalizedTrajectory[]): NormalizedTraj
     if (!out.includes(trajectory)) out.push(trajectory);
   }
   return out;
+}
+
+function lastEnd(trajectories: NormalizedTrajectory[]): string | undefined {
+  return [...trajectories].reverse().find((item) => item.endTime)?.endTime;
+}
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
