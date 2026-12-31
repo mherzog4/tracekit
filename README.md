@@ -185,7 +185,7 @@ bun run smoke:bin
 
 CI runs typecheck, `bun test`, the official ATIF JSON Schema check, detector purity, the detector benchmark, npm tarball smoke tests on Node and Bun, and the compiled binary on Ubuntu and macOS with Node 22 and current Node LTS.
 
-Tag `vX.Y.Z` to publish `@tracekit/cli` with npm provenance, attach checksummed native binaries, and update `Formula/tracekit.rb`. Use the Release workflow's `workflow_dispatch` dry run before the first real publish. Publishing requires the `NPM_TOKEN` repository secret.
+Tag `vX.Y.Z` to publish `@tracekit/cli` with npm provenance and attach checksummed native binaries. The release workflow then opens a pull request that updates `Formula/tracekit.rb` on `main`. Use the Release workflow's `workflow_dispatch` dry run before the first real publish. Live publishes must run from the matching version tag. Publishing requires the `NPM_TOKEN` repository secret.
 
 ## License
 
