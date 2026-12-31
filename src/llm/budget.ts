@@ -12,6 +12,11 @@ export interface LlmBudgetState {
   exhausted: boolean;
 }
 
+export interface TokenReservation {
+  inputTokens: number;
+  outputTokens: number;
+}
+
 const KNOWN_PRICES: Record<string, LlmPrice> = {
   "gpt-4o-mini": { inputPerMTok: 0.15, outputPerMTok: 0.6 },
   "gpt-4o": { inputPerMTok: 2.5, outputPerMTok: 10 },
@@ -26,9 +31,15 @@ const KNOWN_PRICES: Record<string, LlmPrice> = {
 };
 
 const CONSERVATIVE_PAID_PRICE: LlmPrice = { inputPerMTok: 15, outputPerMTok: 75 };
+const REQUEST_FRAMING_TOKENS = 24;
 
+/** Conservative upper bound: one token per UTF-8 byte, plus a small framing pad. */
 export function estimateTokens(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 4));
+  return Math.max(1, new TextEncoder().encode(text).length + 8);
+}
+
+export function estimateRequestInputTokens(system: string, user: string): number {
+  return estimateTokens(system) + estimateTokens(user) + REQUEST_FRAMING_TOKENS;
 }
 
 export function resolveLlmPrice(
@@ -62,6 +73,36 @@ export function createBudget(maxTokens: number, maxCostUsd: number): LlmBudgetSt
   };
 }
 
+export function remainingTokens(budget: LlmBudgetState): number {
+  return Math.max(0, budget.maxTokens - budget.inputTokens - budget.outputTokens);
+}
+
+export function affordableOutputTokens(
+  budget: LlmBudgetState,
+  estimatedInputTokens: number,
+  desiredOutputTokens: number,
+  price: LlmPrice,
+): number {
+  const remaining = remainingTokens(budget) - estimatedInputTokens;
+  if (remaining < 1) return 0;
+  let output = Math.min(desiredOutputTokens, remaining);
+  if (price.outputPerMTok > 0) {
+    const remainingCost =
+      budget.maxCostUsd -
+      budget.estimatedUsd -
+      (estimatedInputTokens / 1_000_000) * price.inputPerMTok;
+    if (remainingCost <= 0) return 0;
+    const costLimited = Math.floor((remainingCost * 1_000_000) / price.outputPerMTok);
+    output = Math.min(output, costLimited);
+  } else if (
+    budget.estimatedUsd + (estimatedInputTokens / 1_000_000) * price.inputPerMTok >
+    budget.maxCostUsd + Number.EPSILON
+  ) {
+    return 0;
+  }
+  return Math.max(0, output);
+}
+
 export function canSpend(
   budget: LlmBudgetState,
   estimatedInputTokens: number,
@@ -88,7 +129,39 @@ export function recordSpend(
   budget.estimatedUsd +=
     (Math.max(0, inputTokens) / 1_000_000) * price.inputPerMTok +
     (Math.max(0, outputTokens) / 1_000_000) * price.outputPerMTok;
-  if (budget.inputTokens + budget.outputTokens > budget.maxTokens || budget.estimatedUsd > budget.maxCostUsd) {
+  markExhausted(budget);
+}
+
+export function reserveSpend(
+  budget: LlmBudgetState,
+  reservation: TokenReservation,
+  price: LlmPrice,
+): void {
+  recordSpend(budget, reservation.inputTokens, reservation.outputTokens, price);
+}
+
+export function reconcileSpend(
+  budget: LlmBudgetState,
+  reservation: TokenReservation,
+  actualInputTokens: number,
+  actualOutputTokens: number,
+  price: LlmPrice,
+): void {
+  const inputDelta = Math.max(0, actualInputTokens) - reservation.inputTokens;
+  const outputDelta = Math.max(0, actualOutputTokens) - reservation.outputTokens;
+  budget.inputTokens = Math.max(0, budget.inputTokens + inputDelta);
+  budget.outputTokens = Math.max(0, budget.outputTokens + outputDelta);
+  budget.estimatedUsd = Math.max(
+    0,
+    budget.estimatedUsd +
+      (inputDelta / 1_000_000) * price.inputPerMTok +
+      (outputDelta / 1_000_000) * price.outputPerMTok,
+  );
+  markExhausted(budget);
+}
+
+function markExhausted(budget: LlmBudgetState): void {
+  if (budget.inputTokens + budget.outputTokens >= budget.maxTokens || budget.estimatedUsd >= budget.maxCostUsd) {
     budget.exhausted = true;
   }
 }

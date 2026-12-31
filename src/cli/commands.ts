@@ -28,12 +28,14 @@ import {
   type Severity,
 } from "../model/types";
 import { redactJsonl, redactValue, scanJsonl, summarizeHits } from "../redact/redact";
+import { InvalidClusterNameCacheError } from "../llm/cache";
 import {
   defaultClusterNameCachePath,
   defaultNameClustersOptions,
   nameReportClusters,
 } from "../llm/name-clusters";
 import {
+  assertSafeEndpoint,
   createHttpLlmProvider,
   defaultEndpoint,
   defaultModel,
@@ -159,7 +161,12 @@ export const reportCommand = Command.make(
       const findings = filtered.sessions.flatMap((session) => loaded.findingsFor(session));
       let report = buildReport(filtered.sessions, undefined, table, findings);
       if (opts.nameClusters) {
-        report = await nameReportClusters(report, await resolveNameClustersOptions(opts));
+        try {
+          report = await nameReportClusters(report, await resolveNameClustersOptions(opts));
+        } catch (error) {
+          if (error instanceof InvalidClusterNameCacheError) throw usageError(error.message);
+          throw error;
+        }
       } else if (hasLlmOnlyFlags(opts)) {
         throw usageError("--llm-provider, --llm-model, --llm-endpoint, --max-llm-tokens, --max-llm-cost, --llm-timeout-ms, and --llm-cache require --name-clusters");
       }
@@ -560,6 +567,14 @@ async function resolveNameClustersOptions(opts: {
   if (timeoutMs < 1) throw usageError("--llm-timeout-ms must be >= 1");
   if (!model.trim()) throw usageError("--llm-model must be non-empty");
   if (!endpoint.trim()) throw usageError("--llm-endpoint must be non-empty");
+  try {
+    assertSafeEndpoint(endpoint);
+  } catch (error) {
+    throw usageError(error instanceof Error ? error.message : String(error));
+  }
+  if (Option.isSome(opts.llmCache) && opts.llmCache.value === opts.in) {
+    throw usageError("--llm-cache must not point at the report input file");
+  }
   return {
     provider: createHttpLlmProvider({
       provider: providerId,

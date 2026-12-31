@@ -134,9 +134,9 @@ Search the local index with `tracekit search <query> --in .tracekit`. Search pri
 
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
 
-Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `--name-clusters` to add a short `label` and `summary` to each existing cluster. That pass never changes detector findings or cluster membership. Only redacted, size-limited cluster summaries are sent. Transcript text is treated as untrusted data, and model output is validated with `effect/Schema`. Results are cached by redacted summary hash plus provider/model. `--max-llm-tokens` and `--max-llm-cost` cap spend; usage is reported on the named report. Provider failure, timeout, budget exhaustion, or invalid output falls back to deterministic cluster names.
+Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `--name-clusters` to add a short `label` and `summary` to each existing cluster. That pass never changes detector findings or cluster membership. Only redacted, size-limited cluster summaries are sent. Transcript text is treated as untrusted data, and model output is validated with `effect/Schema`. Results are cached by redacted summary hash plus provider, model, and endpoint. `--max-llm-tokens` and `--max-llm-cost` cap spend; usage is reported on the named report. Provider failure, timeout, budget exhaustion, or invalid output falls back to deterministic cluster names. Remote `--llm-endpoint` values must use HTTPS; HTTP is allowed only on loopback. `--llm-cache` must point at a TraceKit cache file, not an existing export.
 
-`--llm-provider` is `openai`, `anthropic`, or `ollama`. `--llm-model` and `--llm-endpoint` override the provider defaults (`gpt-4o-mini` / `https://api.openai.com/v1`, `claude-3-5-haiku-latest` / `https://api.anthropic.com`, `llama3.2` / `http://127.0.0.1:11434`). `--model` still filters sessions by the harness model and is unrelated to `--llm-model`. API keys come from `TRACEKIT_LLM_API_KEY`, or from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Local Ollama needs no key.
+`--llm-provider` is `openai`, `anthropic`, or `ollama`. `--llm-model` and `--llm-endpoint` override the provider defaults (`gpt-4o-mini` / `https://api.openai.com/v1`, `claude-3-5-haiku-latest` / `https://api.anthropic.com`, `llama3.2` / `http://127.0.0.1:11434`). `--model` still filters sessions by the harness model and is unrelated to `--llm-model`. API keys come from `TRACEKIT_LLM_API_KEY`, or from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Local Ollama needs no key. HTTP endpoints are accepted only for loopback hosts so API keys and cluster summaries are not sent in the clear.
 
 ## CLI reference
 
@@ -167,7 +167,7 @@ Common flags:
 | `--no-redact` | `report`, `export` | Emit raw text |
 | `--name-clusters` | `report` | Opt-in LLM pass that adds `label` and `summary` to existing clusters |
 | `--llm-provider` / `--llm-model` / `--llm-endpoint` | `report` | Naming provider (`openai`, `anthropic`, `ollama`), model, and HTTP endpoint; requires `--name-clusters` |
-| `--max-llm-tokens` / `--max-llm-cost` | `report` | Token and USD caps for `--name-clusters` (defaults 20000 and $0.25) |
+| `--max-llm-tokens` / `--max-llm-cost` | `report` | Token and USD caps for `--name-clusters` (defaults 100000 and $0.25) |
 | `--llm-timeout-ms` / `--llm-cache` | `report` | Per-call timeout and local cache path for `--name-clusters` |
 | `--json` | all | Machine-readable errors on stderr |
 | `--strict` / `--replace` / `--concurrency` | `ingest` | Fail on skips, rewrite the store, bound parallel loads |

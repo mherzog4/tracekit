@@ -4,8 +4,19 @@ import { stat } from "node:fs/promises";
 import type { FailureCluster } from "../cluster/cluster";
 import { redactText } from "../redact/redact";
 import type { ReportDocument } from "../report/report";
-import { canSpend, createBudget, estimateTokens, recordSpend, resolveLlmPrice } from "./budget";
-import { clusterNameCacheKey, loadClusterNameCache, saveClusterNameCache } from "./cache";
+import {
+  affordableOutputTokens,
+  createBudget,
+  estimateRequestInputTokens,
+  reconcileSpend,
+  reserveSpend,
+  resolveLlmPrice,
+} from "./budget";
+import {
+  clusterNameCacheKey,
+  loadClusterNameCache,
+  saveClusterNameCache,
+} from "./cache";
 import { extractJsonObject, parseClusterNameOutput } from "./schema";
 import { buildClusterSummary, deterministicClusterName } from "./summary";
 import {
@@ -65,10 +76,11 @@ export async function nameReportClusters(
 
   const clusters: FailureCluster[] = [];
   let cacheDirty = false;
+  const cacheNamespace = options.provider.cacheNamespace;
 
   for (const cluster of report.clusters) {
     const payload = buildClusterSummary(cluster);
-    const key = clusterNameCacheKey(payload, options.provider.id, options.provider.model);
+    const key = clusterNameCacheKey(payload, options.provider.id, options.provider.model, cacheNamespace);
     const cached = cache.entries[key];
     if (cached) {
       usage.cache_hits += 1;
@@ -77,8 +89,9 @@ export async function nameReportClusters(
     }
 
     const user = renderUserPrompt(payload);
-    const estimatedInput = estimateTokens(CLUSTER_NAME_SYSTEM_PROMPT) + estimateTokens(user);
-    if (!canSpend(budget, estimatedInput, DEFAULT_MAX_OUTPUT_TOKENS, price)) {
+    const estimatedInput = estimateRequestInputTokens(CLUSTER_NAME_SYSTEM_PROMPT, user);
+    const reservedOutput = affordableOutputTokens(budget, estimatedInput, DEFAULT_MAX_OUTPUT_TOKENS, price);
+    if (reservedOutput < 1) {
       budget.exhausted = true;
       usage.budget_exhausted = true;
       usage.fallbacks += 1;
@@ -86,15 +99,18 @@ export async function nameReportClusters(
       continue;
     }
 
+    const reservation = { inputTokens: estimatedInput, outputTokens: reservedOutput };
+    reserveSpend(budget, reservation, price);
+
     try {
       const completion = await options.provider.complete({
         system: CLUSTER_NAME_SYSTEM_PROMPT,
         user,
-        maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+        maxOutputTokens: reservedOutput,
         timeoutMs: options.timeoutMs,
       });
       usage.calls += 1;
-      recordSpend(budget, completion.inputTokens, completion.outputTokens, price);
+      reconcileSpend(budget, reservation, completion.inputTokens, completion.outputTokens, price);
       const parsed = parseClusterNameOutput(extractJsonObject(completion.text));
       if (!parsed) {
         usage.fallbacks += 1;
@@ -102,7 +118,12 @@ export async function nameReportClusters(
         continue;
       }
       const safe = redactName(parsed);
-      cache.entries[key] = { ...safe, provider: options.provider.id, model: options.provider.model };
+      cache.entries[key] = {
+        ...safe,
+        provider: options.provider.id,
+        model: options.provider.model,
+        namespace: cacheNamespace,
+      };
       cacheDirty = true;
       clusters.push(withName(cluster, safe));
     } catch {
@@ -118,7 +139,12 @@ export async function nameReportClusters(
   usage.budget_exhausted = usage.budget_exhausted || budget.exhausted;
 
   if (cacheDirty) {
-    await saveClusterNameCache(options.cachePath, cache);
+    try {
+      await saveClusterNameCache(options.cachePath, cache);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`warning: could not write LLM cluster-name cache ${options.cachePath}: ${message}\n`);
+    }
   }
 
   const named: ReportDocument = { ...report, clusters, llm: usage };

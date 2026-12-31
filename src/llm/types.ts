@@ -18,6 +18,8 @@ export interface LlmCompletion {
 export interface LlmProvider {
   readonly id: string;
   readonly model: string;
+  /** Distinguishes endpoints that serve the same provider/model name. Never includes credentials. */
+  readonly cacheNamespace: string;
   complete(request: LlmCompletionRequest): Promise<LlmCompletion>;
 }
 
@@ -61,7 +63,7 @@ export interface NameClustersOptions {
   outputCostPerMTok?: number;
 }
 
-export const DEFAULT_MAX_LLM_TOKENS = 20_000;
+export const DEFAULT_MAX_LLM_TOKENS = 100_000;
 export const DEFAULT_MAX_LLM_COST_USD = 0.25;
 export const DEFAULT_LLM_TIMEOUT_MS = 20_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 200;

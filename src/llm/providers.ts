@@ -29,10 +29,12 @@ export function resolveApiKey(provider: LlmProviderId, env: NodeJS.ProcessEnv = 
 }
 
 export function createHttpLlmProvider(options: HttpLlmProviderOptions): LlmProvider {
+  assertSafeEndpoint(options.endpoint);
   const fetchFn = options.fetchFn ?? fetch;
   return {
     id: options.provider,
     model: options.model,
+    cacheNamespace: cacheNamespaceFor(options.provider, options.model, options.endpoint),
     async complete(request) {
       if (options.provider !== "ollama" && !options.apiKey) {
         throw new Error(`missing API key for ${options.provider}`);
@@ -48,12 +50,42 @@ export function createHttpLlmProvider(options: HttpLlmProviderOptions): LlmProvi
 export function createStubLlmProvider(
   handler: (request: LlmCompletionRequest) => LlmCompletion | Promise<LlmCompletion>,
   model = "stub-model",
+  cacheNamespace = `stub:${model}`,
 ): LlmProvider {
   return {
     id: "stub",
     model,
+    cacheNamespace,
     complete: async (request) => handler(request),
   };
+}
+
+export function assertSafeEndpoint(endpoint: string): void {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw new Error(`invalid LLM endpoint: ${endpoint}`);
+  }
+  if (url.username || url.password) {
+    throw new Error("LLM endpoint must not include credentials");
+  }
+  if (url.protocol === "https:") return;
+  if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return;
+  throw new Error("LLM endpoint must use HTTPS, or HTTP on loopback only");
+}
+
+export function cacheNamespaceFor(provider: string, model: string, endpoint: string): string {
+  const url = new URL(endpoint);
+  url.username = "";
+  url.password = "";
+  url.hash = "";
+  return `${provider}:${model}:${url.toString().replace(/\/+$/, "")}`;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0:0:0:0:0:0:0:1";
 }
 
 async function completeOpenAiCompatible(

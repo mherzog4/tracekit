@@ -21,10 +21,11 @@ export function deterministicClusterName(cluster: FailureCluster): ClusterName {
 }
 
 export function buildClusterSummary(cluster: FailureCluster): ClusterSummaryPayload {
+  const identity = scrubClusterIdentity(cluster);
   const redacted = redactValue({
-    cluster_id: cluster.clusterId,
+    cluster_id: identity.clusterId,
     detector: cluster.detector,
-    cluster_key: cluster.clusterKey,
+    cluster_key: identity.clusterKey,
     severity: cluster.severity,
     count: cluster.count,
     session_count: cluster.sessionIds.length,
@@ -40,6 +41,40 @@ export function buildClusterSummary(cluster: FailureCluster): ClusterSummaryPayl
     evidence: redacted.evidence.map((item) => truncate(redactText(String(item)).text, MAX_EVIDENCE_CHARS)),
   };
   return shrinkPayload(payload);
+}
+
+function scrubClusterIdentity(cluster: FailureCluster): { clusterId: string; clusterKey: string } {
+  let clusterId = cluster.clusterId;
+  let clusterKey = cluster.clusterKey;
+  for (const finding of cluster.findings) {
+    const path = typeof finding.details?.["path"] === "string" ? finding.details["path"] : undefined;
+    if (!path) continue;
+    const redactedPath = redactText(path).text;
+    if (redactedPath === path) continue;
+    const username = homeUsername(path);
+    if (!username) continue;
+    clusterId = replacePathSegment(clusterId, username);
+    clusterKey = replacePathSegment(clusterKey, username);
+  }
+  return {
+    clusterId: redactText(clusterId).text,
+    clusterKey: redactText(clusterKey).text,
+  };
+}
+
+function homeUsername(path: string): string | undefined {
+  const normalized = path.replace(/\\/g, "/");
+  const match =
+    /(?:^|\/)(?:home|Users)\/([^/]+)/i.exec(normalized) ??
+    /\/mnt\/[A-Za-z]\/Users\/([^/]+)/i.exec(normalized);
+  const username = match?.[1];
+  if (!username || username === "[REDACTED_USER]") return undefined;
+  return username;
+}
+
+function replacePathSegment(value: string, username: string): string {
+  const escaped = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return value.replace(new RegExp(`(^|[^A-Za-z0-9._-])${escaped}(?=$|[^A-Za-z0-9._-])`, "gi"), `$1[REDACTED_USER]`);
 }
 
 export function clusterSummaryHashInput(payload: ClusterSummaryPayload): string {

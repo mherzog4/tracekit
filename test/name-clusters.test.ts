@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clusterFindings } from "../src/cluster/cluster";
@@ -315,5 +315,144 @@ describe("opt-in cluster naming", () => {
     expect(json.llm?.fallbacks).toBe(json.clusters.length);
     expect(json.clusters.every((cluster) => typeof cluster.label === "string")).toBe(true);
     expect(json.findings.length).toBeGreaterThan(0);
+  });
+
+  test("does not reuse a timed-out request's reserved budget", async () => {
+    let calls = 0;
+    const session = makeSession({
+      sessionId: "sess-two",
+      trajectories: [
+        {
+          trajectoryId: "traj-two",
+          sessionId: "sess-two",
+          harness: "claude-code",
+          steps: [
+            step(1, "user", "read files"),
+            step(2, "agent", "reading", [
+              action("a1", "Read", { path: "demo-app/one.py" }, { outputText: "ENOENT", errored: true }),
+              action("a2", "Read", { path: "demo-app/two.py" }, { outputText: "ENOENT", errored: true }),
+            ]),
+          ],
+          status: "completed",
+          sourcePath: "memory",
+        },
+      ],
+    });
+    const work = await mkdtemp(join(tmpdir(), "tracekit-llm-timeout-budget-"));
+    const report = buildReport([session], "2026-10-30T00:00:00Z");
+    expect(report.clusters.length).toBe(2);
+    const named = await nameReportClusters(report, {
+      provider: createStubLlmProvider(async () => {
+        calls += 1;
+        throw new Error("timed out after provider accepted the request");
+      }),
+      cachePath: join(work, "cache.json"),
+      maxTokens: 1_400,
+      maxCostUsd: 0.25,
+      timeoutMs: 1_000,
+    });
+    expect(calls).toBe(1);
+    expect(named.llm?.fallbacks).toBe(2);
+    expect(named.llm?.budget_exhausted).toBe(true);
+  });
+
+  test("refuses to overwrite a non-cache file and still reports when cache writes fail", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-llm-cache-guard-"));
+    const exportPath = join(work, "export.atif.jsonl");
+    await writeFile(exportPath, '{"type":"meta"}\n', "utf8");
+    const report = buildReport([secretSession()], "2026-10-30T00:00:00Z");
+    await expect(
+      nameReportClusters(report, {
+        provider: createStubLlmProvider(async () => ({
+          text: JSON.stringify({ label: "Named", summary: "Should not run." }),
+          inputTokens: 4,
+          outputTokens: 4,
+        })),
+        cachePath: exportPath,
+        maxTokens: 100_000,
+        maxCostUsd: 0.25,
+        timeoutMs: 1_000,
+      }),
+    ).rejects.toThrow(/refusing to use/);
+    expect(await readFile(exportPath, "utf8")).toBe('{"type":"meta"}\n');
+
+    const blocker = join(work, "not-a-dir");
+    await writeFile(blocker, "x", "utf8");
+    const named = await nameReportClusters(report, {
+      provider: createStubLlmProvider(async () => ({
+        text: JSON.stringify({ label: "Named anyway", summary: "Cache write failed after naming." }),
+        inputTokens: 8,
+        outputTokens: 6,
+      })),
+      cachePath: join(blocker, "cache.json"),
+      maxTokens: 100_000,
+      maxCostUsd: 0.25,
+      timeoutMs: 1_000,
+    });
+    expect(named.clusters[0]?.label).toBe("Named anyway");
+  });
+
+  test("cache keys change when the provider endpoint namespace changes", async () => {
+    let calls = 0;
+    const work = await mkdtemp(join(tmpdir(), "tracekit-llm-endpoint-"));
+    const cachePath = join(work, "cache.json");
+    const report = buildReport([secretSession()], "2026-10-30T00:00:00Z");
+    const handler = async () => {
+      calls += 1;
+      return {
+        text: JSON.stringify({ label: `Named ${calls}`, summary: "Endpoint-specific name." }),
+        inputTokens: 8,
+        outputTokens: 6,
+      };
+    };
+    await nameReportClusters(report, {
+      provider: createStubLlmProvider(handler, "stub-model", "stub:a"),
+      cachePath,
+      maxTokens: 100_000,
+      maxCostUsd: 0.25,
+      timeoutMs: 1_000,
+    });
+    const second = await nameReportClusters(report, {
+      provider: createStubLlmProvider(handler, "stub-model", "stub:b"),
+      cachePath,
+      maxTokens: 100_000,
+      maxCostUsd: 0.25,
+      timeoutMs: 1_000,
+    });
+    expect(calls).toBe(2);
+    expect(second.clusters[0]?.label).toBe("Named 2");
+  });
+
+  test("rejects remote HTTP endpoints and redacts truncated home-path usernames", async () => {
+    expect(() =>
+      createHttpLlmProvider({
+        provider: "openai",
+        model: "gpt-4o-mini",
+        endpoint: "http://example.test/v1",
+        apiKey: "test-key",
+      }),
+    ).toThrow(/HTTPS/);
+    const session = makeSession({
+      sessionId: "sess-home",
+      trajectories: [
+        {
+          trajectoryId: "traj-home",
+          sessionId: "sess-home",
+          harness: "claude-code",
+          steps: [
+            step(1, "user", "read home file"),
+            step(2, "agent", "reading", [
+              action("a1", "Read", { path: "/home/alice/missing.py" }, { outputText: "ENOENT", errored: true }),
+            ]),
+          ],
+          status: "completed",
+          sourcePath: "memory",
+        },
+      ],
+    });
+    const report = buildReport([session], "2026-10-30T00:00:00Z");
+    const payload = buildClusterSummary(report.clusters[0]!);
+    expect(JSON.stringify(payload)).not.toContain("alice");
+    expect(payload.cluster_key).toContain("[REDACTED_USER]");
   });
 });

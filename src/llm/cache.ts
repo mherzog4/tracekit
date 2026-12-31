@@ -5,36 +5,59 @@ import { parseClusterNameOutput } from "./schema";
 import type { ClusterName, ClusterSummaryPayload } from "./types";
 import { clusterSummaryHashInput } from "./summary";
 
+export class InvalidClusterNameCacheError extends Error {
+  constructor(path: string, reason: string) {
+    super(`refusing to use ${path} as an LLM cluster-name cache: ${reason}`);
+    this.name = "InvalidClusterNameCacheError";
+  }
+}
+
 export interface ClusterNameCacheFile {
   version: 1;
-  entries: Record<string, ClusterName & { provider: string; model: string }>;
+  entries: Record<string, ClusterName & { provider: string; model: string; namespace?: string }>;
 }
 
 export function clusterNameCacheKey(
   payload: ClusterSummaryPayload,
   provider: string,
   model: string,
+  namespace = "",
 ): string {
   return createHash("sha256")
-    .update(JSON.stringify({ provider, model, summary: clusterSummaryHashInput(payload) }))
+    .update(JSON.stringify({ provider, model, namespace, summary: clusterSummaryHashInput(payload) }))
     .digest("hex");
 }
 
 export async function loadClusterNameCache(path: string): Promise<ClusterNameCacheFile> {
+  let text: string;
   try {
-    const parsed = JSON.parse(await readFile(path, "utf8")) as unknown;
-    if (!isCacheFile(parsed)) return emptyCache();
-    const entries: ClusterNameCacheFile["entries"] = {};
-    for (const [key, value] of Object.entries(parsed.entries)) {
-      if (!isCacheEntry(value)) continue;
-      const name = parseClusterNameOutput({ label: value.label, summary: value.summary });
-      if (!name) continue;
-      entries[key] = { ...name, provider: value.provider, model: value.model };
-    }
-    return { version: 1, entries };
-  } catch {
-    return emptyCache();
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isNotFound(error) || isUnreadableCachePath(error)) return emptyCache();
+    throw error;
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    throw new InvalidClusterNameCacheError(path, "existing file is not cache JSON");
+  }
+  if (!isCacheFile(parsed)) {
+    throw new InvalidClusterNameCacheError(path, "existing file is not a supported cache document");
+  }
+  const entries: ClusterNameCacheFile["entries"] = {};
+  for (const [key, value] of Object.entries(parsed.entries)) {
+    if (!isCacheEntry(value)) continue;
+    const name = parseClusterNameOutput({ label: value.label, summary: value.summary });
+    if (!name) continue;
+    entries[key] = {
+      ...name,
+      provider: value.provider,
+      model: value.model,
+      ...(typeof value.namespace === "string" ? { namespace: value.namespace } : {}),
+    };
+  }
+  return { version: 1, entries };
 }
 
 export async function saveClusterNameCache(path: string, cache: ClusterNameCacheFile): Promise<void> {
@@ -46,16 +69,12 @@ export function emptyCache(): ClusterNameCacheFile {
 }
 
 function isCacheFile(value: unknown): value is ClusterNameCacheFile {
-  return (
-    isObject(value) &&
-    value["version"] === 1 &&
-    isObject(value["entries"])
-  );
+  return isObject(value) && value["version"] === 1 && isObject(value["entries"]);
 }
 
 function isCacheEntry(
   value: unknown,
-): value is ClusterName & { provider: string; model: string } {
+): value is ClusterName & { provider: string; model: string; namespace?: string } {
   return (
     isObject(value) &&
     typeof value["label"] === "string" &&
@@ -67,4 +86,12 @@ function isCacheEntry(
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNotFound(error: unknown): boolean {
+  return isObject(error) && error["code"] === "ENOENT";
+}
+
+function isUnreadableCachePath(error: unknown): boolean {
+  return isObject(error) && (error["code"] === "ENOTDIR" || error["code"] === "EACCES" || error["code"] === "EPERM");
 }
