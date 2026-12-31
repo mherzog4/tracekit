@@ -1,0 +1,2 @@
+# Directories or project names excluded from the atlas fixture corpus.
+secret-client

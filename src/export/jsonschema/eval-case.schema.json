@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tracekit.dev/schemas/eval-case.v1.json",
+  "title": "TraceKit eval case v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "kind",
+    "session_id",
+    "trajectory_id",
+    "harness",
+    "instruction",
+    "context",
+    "environment",
+    "expected",
+    "messages",
+    "quality",
+    "provenance"
+  ],
+  "properties": {
+    "schema_version": { "const": "tracekit.eval.v1" },
+    "id": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["failure", "success"] },
+    "session_id": { "type": "string", "minLength": 1 },
+    "trajectory_id": { "type": "string", "minLength": 1 },
+    "harness": { "enum": ["claude-code", "codex-cli", "pi", "unknown"] },
+    "cwd": { "type": "string" },
+    "instruction": { "type": "string" },
+    "failure": { "$ref": "#/$defs/failure" },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preceding_steps"],
+      "properties": {
+        "preceding_steps": { "$ref": "#/$defs/messages" },
+        "failure_step": { "$ref": "#/$defs/messages" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hints"],
+      "properties": {
+        "cwd": { "type": "string" },
+        "hints": { "$ref": "#/$defs/hints" }
+      }
+    },
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "checks", "gradable"],
+      "properties": {
+        "outcome": { "type": "string" },
+        "gradable": { "type": "boolean" },
+        "checks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/check" }
+        }
+      }
+    },
+    "messages": { "$ref": "#/$defs/messages" },
+    "quality": { "type": "number", "minimum": 0, "maximum": 1 },
+    "provenance": { "$ref": "#/$defs/provenance" }
+  },
+  "$defs": {
+    "messages": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/message" }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "content"],
+      "properties": {
+        "role": { "enum": ["system", "user", "assistant", "tool"] },
+        "content": { "type": "string" },
+        "step_id": { "type": "integer" },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "arguments"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "arguments": { "type": "object" }
+            }
+          }
+        },
+        "tool_call_id": { "type": "string" },
+        "name": { "type": "string" },
+        "arguments": { "type": "object" }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["detector", "severity", "trajectory_id", "step_ids", "evidence", "cluster_key"],
+      "properties": {
+        "detector": { "type": "string" },
+        "severity": { "enum": ["low", "medium", "high", "critical"] },
+        "trajectory_id": { "type": "string" },
+        "step_ids": { "type": "array", "items": { "type": "integer" } },
+        "evidence": { "type": "string" },
+        "cluster_key": { "type": "string" }
+      }
+    },
+    "hints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files_read", "files_written", "commands", "missing_paths"],
+      "properties": {
+        "cwd": { "type": "string" },
+        "files_read": { "type": "array", "items": { "type": "string" } },
+        "files_written": { "type": "array", "items": { "type": "string" } },
+        "commands": { "type": "array", "items": { "type": "string" } },
+        "missing_paths": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["file_exists", "file_contains", "file_equals", "path_absent", "command_succeeds"] },
+        "path": { "type": "string" },
+        "text": { "type": "string" },
+        "command": { "type": "string" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "trajectory_id", "harness", "source_path"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "trajectory_id": { "type": "string" },
+        "harness": { "type": "string" },
+        "source_path": { "type": "string" },
+        "parent_trajectory_id": { "type": "string" },
+        "parent_reason": { "type": "string" },
+        "chosen_trajectory_id": { "type": "string" },
+        "rejected_trajectory_id": { "type": "string" }
+      }
+    }
+  }
+}

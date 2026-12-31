@@ -97,6 +97,17 @@ export async function smokeCliCycle(options: {
     throw new Error(`${options.label} eval export missing fixture session`);
   }
 
+  for (const format of ["sft", "dpo"] as const) {
+    const out = join(work, `${format}.jsonl`);
+    const exportedFormat = await runCommand(
+      [...options.command, "export", "--in", store, "--format", format, "--out", out],
+      { cwd: work, env },
+    );
+    if (exportedFormat.code !== 0) {
+      throw new Error(`${options.label} ${format} export failed: ${exportedFormat.stderr || exportedFormat.stdout}`);
+    }
+  }
+
   const search = await runCommand([...options.command, "search", "sess", "--in", store], { cwd: work, env });
   if (search.code !== 0) {
     throw new Error(`${options.label} search failed: ${search.stderr || search.stdout}`);

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tracekit.dev/schemas/sft-example.v1.json",
+  "title": "TraceKit SFT example v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "messages", "quality", "provenance"],
+  "properties": {
+    "schema_version": { "const": "tracekit.sft.v1" },
+    "id": { "type": "string", "minLength": 1 },
+    "messages": {
+      "type": "array",
+      "minItems": 2,
+      "items": { "$ref": "#/$defs/message" }
+    },
+    "quality": { "type": "number", "minimum": 0, "maximum": 1 },
+    "provenance": { "$ref": "#/$defs/provenance" }
+  },
+  "$defs": {
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "content"],
+      "properties": {
+        "role": { "enum": ["system", "user", "assistant", "tool"] },
+        "content": { "type": "string" },
+        "step_id": { "type": "integer" },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "arguments"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "arguments": { "type": "object" }
+            }
+          }
+        },
+        "tool_call_id": { "type": "string" },
+        "name": { "type": "string" },
+        "arguments": { "type": "object" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "trajectory_id", "harness", "source_path"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "trajectory_id": { "type": "string" },
+        "harness": { "type": "string" },
+        "source_path": { "type": "string" },
+        "parent_trajectory_id": { "type": "string" },
+        "parent_reason": { "type": "string" },
+        "chosen_trajectory_id": { "type": "string" },
+        "rejected_trajectory_id": { "type": "string" }
+      }
+    }
+  }
+}

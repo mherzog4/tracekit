@@ -204,7 +204,23 @@ describe("sqlite index", () => {
     expect(cachedJson.session_count).toBe(freshJson.session_count);
     expect(cachedJson.findings).toEqual(freshJson.findings);
     expect(cachedJson.waste).toEqual(freshJson.waste);
-  });
+
+    for (const format of ["evals", "sft", "dpo"] as const) {
+      const cachedOut = join(work, `cached.${format}.jsonl`);
+      const freshOut = join(work, `fresh.${format}.jsonl`);
+      const cachedExport = await runCli(
+        ["export", "--in", store, "--format", format, "--out", cachedOut, "--no-redact"],
+        work,
+      );
+      const freshExport = await runCli(
+        ["export", "--in", exported, "--format", format, "--out", freshOut, "--no-redact"],
+        work,
+      );
+      expect(cachedExport.code).toBe(0);
+      expect(freshExport.code).toBe(0);
+      expect(await readFile(cachedOut, "utf8")).toBe(await readFile(freshOut, "utf8"));
+    }
+  }, 20000);
 
   test("search is read-only, JSON, and redacted by default", async () => {
     const work = await mkdtemp(join(tmpdir(), "tracekit-search-"));

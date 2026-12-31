@@ -1,0 +1,49 @@
+name: Adapter proposal
+description: Propose a new harness adapter or a fix to an existing native-session parser.
+title: "[adapter]: "
+labels: ["area:atif"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Adapters parse native harness logs into TraceKit's normalized session model and ATIF v2.0.
+        See CONTRIBUTING.md for the implementation guide.
+        Do not attach real session logs.
+  - type: input
+    id: harness
+    attributes:
+      label: Harness
+      description: CLI name, for example `opencode` or `cursor`.
+      placeholder: opencode
+    validations:
+      required: true
+  - type: textarea
+    id: native_format
+    attributes:
+      label: Native session format
+      description: Default log location, file layout, and the events that must be preserved.
+    validations:
+      required: true
+  - type: textarea
+    id: mapping
+    attributes:
+      label: ATIF mapping
+      description: How steps, tool calls, errors, compaction, forks, retries, and subagents should map.
+    validations:
+      required: true
+  - type: textarea
+    id: fixtures
+    attributes:
+      label: Anonymized fixtures
+      description: Describe synthetic or anonymized fixtures that cover the parser. Do not paste real sessions.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: Fixtures will be synthetic or anonymized. No real session data is attached.
+          required: true
+        - label: The adapter can populate canonical action overlays so detectors stay harness-agnostic.
+          required: true

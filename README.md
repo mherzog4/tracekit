@@ -1,6 +1,14 @@
 # TraceKit
 
+[![CI](https://github.com/mherzog4/tracekit/actions/workflows/ci.yml/badge.svg)](https://github.com/mherzog4/tracekit/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@tracekit/cli.svg)](https://www.npmjs.com/package/@tracekit/cli)
+[![ATIF v2.0](https://img.shields.io/badge/ATIF-v2.0-1f6feb.svg)](https://atif.harborframework.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
+
 TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, and pi sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
+
+TraceKit focuses on **cross-harness diagnosis and dataset curation**. Session viewers replay one harness's logs. TraceKit compares failure modes, wasted tokens, and cost across harnesses, then turns the same normalized trajectories into shareable ATIF or eval datasets.
 
 It is built for agent-first use: fast startup, machine-readable JSON/NDJSON, and a Node 22+ / Bun dual-compatible CLI (`npx @tracekit/cli`). The npm package is `@tracekit/cli` because unscoped `tracekit` on npm is an unrelated stack-trace library. The installed binary is still `tracekit`.
 
@@ -22,13 +30,72 @@ brew install tracekit
 
 Standalone binaries for macOS arm64/x64 and Linux arm64/x64 are attached to each [GitHub Release](https://github.com/mherzog4/tracekit/releases), with a `SHA256SUMS` file.
 
+Until the first npm publish, run the CLI from a checkout with `bun src/cli.ts`.
+
 ## Quickstart
 
-```bash
-# from a checkout
-bun install
-bun test
+Copy-paste this from a checkout. It uses the bundled anonymized fixtures, so it does not need local agent sessions.
 
+```bash
+bun install
+bun src/cli.ts ingest \
+  --path test/fixtures/claude-code/sess-cc-1.jsonl \
+  --path test/fixtures/codex-cli/rollout-2026-10-30T11-00-00-cx-1.jsonl \
+  --path test/fixtures/pi/2026-10-30T12-00-00-000Z_pi-sess-1.jsonl \
+  --out .tracekit
+bun src/cli.ts report --in .tracekit --format table
+bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
+bun src/cli.ts validate trajectories.atif.jsonl
+```
+
+After `@tracekit/cli` is installed:
+
+```bash
+npx @tracekit/cli ingest --out .tracekit
+npx @tracekit/cli report --in .tracekit --format table
+```
+
+## Demo
+
+Captured from the bundled anonymized fixtures with TraceKit 0.1.0. Reports are redacted by default.
+
+<!-- docs-demo:start -->
+```text
+$ bun src/cli.ts ingest \
+    --path test/fixtures/claude-code/sess-cc-1.jsonl \
+    --path test/fixtures/codex-cli/rollout-2026-10-30T11-00-00-cx-1.jsonl \
+    --path test/fixtures/pi/2026-10-30T12-00-00-000Z_pi-sess-1.jsonl \
+    --out .tracekit
+{
+  "ok": true,
+  "command": "ingest",
+  "out": ".tracekit",
+  "session_count": 3,
+  "skipped_count": 0,
+  "skipped": [],
+  "merge": true
+}
+
+$ bun src/cli.ts report --in .tracekit --format table
+TraceKit failure-mode report
+sessions=3 findings=2 clusters=2 wasted_tokens=1370 known_usd=$0.0042 unknown_tokens=0
+
+mode                        findings  tokens      known_usd   unknown_tok
+hallucinated_path_or_tool   1         1200        $0.0009     0
+verification_skip           1         170         $0.0033     0
+
+harness                     findings  tokens      known_usd
+claude-code                 1         1200        $0.0009
+pi                          1         170         $0.0033
+
+model                       findings  tokens      known_usd
+claude-sonnet-4-5           2         1370        $0.0042
+```
+<!-- docs-demo:end -->
+
+The same fixtures produce two findings: a Claude Code `Read` of `demo-app/missing.py` that failed with `ENOENT`, and a completed pi trajectory that edited files without a later test, lint, or typecheck.
+
+```bash
 # ingest whatever local sessions are on this machine
 bun src/cli.ts ingest --out .tracekit
 
@@ -45,6 +112,9 @@ bun run benchmark:detectors
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.tar.zst
 bun src/cli.ts export --in .tracekit --format evals --out evals.jsonl
+bun src/cli.ts export --in .tracekit --format evals --harbor-out harbor-tasks
+bun src/cli.ts export --in .tracekit --format sft --out sft.jsonl
+bun src/cli.ts export --in .tracekit --format dpo --min-quality 0.5 --out dpo.jsonl
 bun src/cli.ts validate trajectories.atif.jsonl
 
 # verify a shareable export without writing a new file
@@ -58,6 +128,38 @@ Ingest merges into an existing store by default and reparses only new or changed
 Search the local index with `tracekit search <query> --in .tracekit`. Search prints JSON and redacts by default. Existing stores migrate automatically; `tracekit rebuild-index --in .tracekit` rebuilds the SQLite/FTS5 cache from stored ATIF files.
 
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
+
+## CLI reference
+
+| Command | Purpose |
+| --- | --- |
+| `tracekit ingest` | Discover local sessions, normalize them to ATIF v2.0, and write `.tracekit/` |
+| `tracekit report` | Cluster deterministic failure modes and wasted tokens/cost |
+| `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, eval/SFT/DPO JSONL, or Harbor task directories |
+| `tracekit search` | Full-text search the local SQLite/FTS5 index; JSON and redacted by default |
+| `tracekit rebuild-index` | Rebuild `.tracekit/index.sqlite` from stored ATIF session files |
+| `tracekit validate` | Validate `.atif.jsonl`, `.atif-e.jsonl`, or `.atif.tar.zst` |
+
+Common flags:
+
+| Flag | Commands | Meaning |
+| --- | --- | --- |
+| `--path` | `ingest` | Explicit session file or directory; repeatable |
+| `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, or `pi` |
+| `--out` | `ingest`, `export` | Store directory or export path |
+| `--in` | `report`, `export`, `search`, `rebuild-index` | Store directory or ATIF export |
+| `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
+| `--harbor-out` | `export` | Materialize Harbor task directories from `--format evals` |
+| `--min-quality` | `export` | Drop DPO pairs below this `0..1` score; requires `--format dpo` |
+| `--detector` / `--severity` / `--model` | `report`, `export` | Filter findings |
+| `--since` / `--until` | `report`, `export` | Filter by session time |
+| `--only-failures` | `export` | Keep sessions with at least one matching finding |
+| `--check-redaction` | `export` | Scan an existing export; non-zero if residual sensitive data remains |
+| `--no-redact` | `report`, `export` | Emit raw text |
+| `--json` | all | Machine-readable errors on stderr |
+| `--strict` / `--replace` / `--concurrency` | `ingest` | Fail on skips, rewrite the store, bound parallel loads |
+
+Run `tracekit --help` or `tracekit <command> --help` for the full flag list.
 
 ## Exit codes
 
@@ -112,7 +214,7 @@ native sessions  →  harness adapters  →  normalized trajectories
 
 ## Privacy
 
-Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist.
+Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, and pi into a plain TypeScript session model.
@@ -153,6 +255,8 @@ const result = validateAtifJsonl(text, { strict: true });
 
 The validator checks the live ATIF v2.0 envelope, the pinned official JSON Schema Draft 2020-12 files (`spec/atif/v2.0`, Harbor commit `19b2ecc0050fa49dcf5921daf2f50cd1877b493c`), record ordering, contiguous `step_id`s, content-part discriminators, canonical overlays, extension namespaces, and inclusive token accounting. Readers dispatch on the line-1 `meta.document_type`, never on the filename alone. Events documents are consolidated before report or export.
 
+The Harbor ATIF v2.0 ecosystem listing draft lives in [docs/harbor-atif-v2-ecosystem-listing.md](docs/harbor-atif-v2-ecosystem-listing.md). Submit that Harbor docs PR after `@tracekit/cli` is publicly installable.
+
 ## Failure-mode detectors
 
 v1 ships eight deterministic detectors. Clusters group findings by detector plus a normalized key (paths, temporary IDs, and numeric arguments), while each finding keeps its original evidence.
@@ -182,28 +286,9 @@ The command prints per-detector precision, recall, F1, and false-positive/false-
 
 `bun run check:detectors` walks detector imports transitively and fails on Effect packages, filesystem APIs, or clock/random usage.
 
-## Add a pure TypeScript detector
+## Contributing
 
-1. Create `src/detectors/my_detector.ts`.
-2. Export `detectMyDetector(session: NormalizedSession): Finding[]`.
-3. Do **not** import `effect` or any Effect package.
-4. Register the detector in `src/detectors/index.ts`.
-5. Add a unit test under `test/`.
-
-```ts
-import { findingId } from "../model/helpers.ts";
-import type { Finding, NormalizedSession } from "../model/types.ts";
-
-export function detectMyDetector(session: NormalizedSession): Finding[] {
-  const findings: Finding[] = [];
-  for (const trajectory of session.trajectories) {
-    // inspect trajectory.steps / actions and push Finding objects
-  }
-  return findings;
-}
-```
-
-Keep detectors deterministic: same input, same findings, no I/O, no clocks.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, a step-by-step guide to adding a pure TypeScript detector without learning Effect, a shorter harness-adapter guide, and the fixture anonymization rules. Do not commit real session data.
 
 ## Development
 
@@ -212,6 +297,7 @@ bun install
 bun test
 bun run typecheck
 bun run check:detectors
+bun run check:docs
 bun run benchmark:detectors
 bun run build:node
 bun run build:lib
@@ -220,7 +306,7 @@ bun run smoke:pack
 bun run smoke:bin
 ```
 
-CI runs typecheck, `bun test`, the official ATIF JSON Schema check, detector purity, the detector benchmark, npm tarball smoke tests on Node and Bun, and the compiled binary on Ubuntu and macOS with Node 22 and current Node LTS.
+CI runs typecheck, `bun test`, the official ATIF JSON Schema check, detector purity, docs drift, the detector benchmark, npm tarball smoke tests on Node and Bun, and the compiled binary on Ubuntu and macOS with Node 22 and current Node LTS.
 
 Tag `vX.Y.Z` to publish `@tracekit/cli` with npm provenance and attach checksummed native binaries. The release workflow then opens a pull request that updates `Formula/tracekit.rb` on `main`. Use the Release workflow's `workflow_dispatch` dry run before the first real publish. Live publishes must run from the matching version tag. Publishing requires the `NPM_TOKEN` repository secret.
 
