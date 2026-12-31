@@ -17,6 +17,8 @@ export { DETECTORS, runDetectors } from "./detectors/index";
 export { clusterFindings } from "./cluster/cluster";
 export { redactText, redactJsonl, redactValue, scanJsonl, scanText, scanValue, summarizeHits } from "./redact/redact";
 export { buildReport, renderMarkdown, renderTable, renderNdjson } from "./report/report";
+export { nameReportClusters } from "./llm/name-clusters";
+export { createHttpLlmProvider, createStubLlmProvider } from "./llm/providers";
 export { DEFAULT_PRICE_TABLE, PRICE_TABLE_VERSION } from "./report/prices";
 export { WASTE_ATTRIBUTION } from "./report/waste";
 export { sessionsToEvalJsonl, sessionsToEvalCases } from "./export/evals";

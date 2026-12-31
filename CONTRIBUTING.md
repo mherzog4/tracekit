@@ -43,6 +43,7 @@ bun run build:lib
 | `src/detectors/` | Pure TypeScript failure-mode detectors |
 | `src/redact/` | Secret, PII, and path redaction |
 | `src/report/`, `src/export/` | Reports and ATIF / eval exports |
+| `src/llm/` | Opt-in `--name-clusters` naming pass; unused by default reports |
 | `test/fixtures/` | Anonymized harness fixtures |
 | `benchmarks/detectors/` | Labeled detector precision/recall cases |
 
