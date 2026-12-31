@@ -431,7 +431,7 @@ describe("Cursor adapter", () => {
       ],
     });
     expect(session.harness).toBe("cursor");
-    expect(session.sessionId).toBe("sess-cursor-1");
+    expect(session.sessionId.startsWith("sess-cursor-1-")).toBe(true);
     expect(session.trajectories).toHaveLength(2);
     const root = session.trajectories[0]!;
     expect(root.steps[0]?.text).toBe("Fix the failing auth test in /tmp/demo-app.");
@@ -442,7 +442,7 @@ describe("Cursor adapter", () => {
     expect(actions.find((item) => item.actionId === "call_shell")?.command).toBe("pytest tests/test_auth.py");
     const child = session.trajectories[1]!;
     expect(child.parentReason).toBe("subagent");
-    expect(child.parentTrajectoryId).toBe("sess-cursor-1");
+    expect(child.parentTrajectoryId).toBe(session.sessionId);
     expect(detectSubagentOrphan(session)).toEqual([]);
     const atif = sessionToAtifJsonl(session);
     expect(validateAtifJsonl(atif, { strict: true }).ok).toBe(true);
@@ -486,6 +486,35 @@ describe("Cursor adapter", () => {
     });
     expect(cancelled.trajectories[0]?.status).toBe("cancelled");
   });
+
+  test("keeps a single JSONL message and unique tool IDs across replies", () => {
+    const single = parseCursorSession({
+      path: "prompt-only.jsonl",
+      text: '{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Start here</user_query>"}]}}\n',
+    });
+    expect(single.trajectories[0]?.steps).toHaveLength(1);
+    expect(single.trajectories[0]?.steps[0]?.text).toBe("Start here");
+
+    const markdown = parseCursorSession({
+      path: "two-tools.md",
+      text: ["## User", "Edit then write.", "", "## Assistant", "Reading.", "", "### Tool: Read", "path: /tmp/demo-app/a.ts", "", "ok", "", "## Assistant", "Writing.", "", "### Tool: Write", "path: /tmp/demo-app/b.ts", "", "wrote"].join("\n"),
+    });
+    const ids = markdown.trajectories[0]!.steps.flatMap((step) => step.actions).map((action) => action.actionId);
+    expect(ids).toEqual(["md-1", "md-2"]);
+    expect(validateAtifJsonl(sessionToAtifJsonl(markdown), { strict: true }).ok).toBe(true);
+
+    const jsonl = parseCursorSession({
+      path: "anon-tools.jsonl",
+      text: [
+        '{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Do both</user_query>"}]}}',
+        '{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"/tmp/demo-app/a.ts"}}]}}',
+        '{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"path":"/tmp/demo-app/b.ts"}}]}}',
+      ].join("\n"),
+    });
+    const jsonlIds = jsonl.trajectories[0]!.steps.flatMap((step) => step.actions).map((action) => action.actionId);
+    expect(new Set(jsonlIds).size).toBe(jsonlIds.length);
+    expect(validateAtifJsonl(sessionToAtifJsonl(jsonl), { strict: true }).ok).toBe(true);
+  });
 });
 
 describe("Devin adapter", () => {
@@ -527,5 +556,24 @@ describe("Devin adapter", () => {
     expect(shell?.errored).toBe(false);
     expect(session.trajectories[0]?.status).toBe("completed");
     expect(validateAtifJsonl(sessionToAtifJsonl(session), { strict: true }).ok).toBe(true);
+  });
+
+  test("keeps a single chat message and separates same-named dumps by path", () => {
+    const single = parseDevinSession({
+      path: "/tmp/project-a/chat.jsonl",
+      text: '{"role":"user","content":"Only the prompt"}\n',
+    });
+    expect(single.trajectories[0]?.steps[0]?.text).toBe("Only the prompt");
+
+    const first = parseDevinSession({
+      path: "/tmp/project-a/chat.jsonl",
+      text: '{"role":"user","content":"First project"}\n',
+    });
+    const second = parseDevinSession({
+      path: "/tmp/project-b/chat.jsonl",
+      text: '{"role":"user","content":"Second project"}\n',
+    });
+    expect(first.sessionId).not.toBe(second.sessionId);
+    expect(first.sessionId.startsWith("chat-")).toBe(true);
   });
 });

@@ -38,7 +38,14 @@ export function parseDevinSession(input: DevinParseInput): NormalizedSession {
     try {
       const value = JSON.parse(trimmed) as unknown;
       if (looksLikeDevinAtif(value)) return parseDevinAtif(input, value, diagnostics);
-      return parseDevinMessages(input, Array.isArray(value) ? value : messagesFromObject(value), diagnostics);
+      const messages = Array.isArray(value)
+        ? value
+        : messagesFromObject(value).length > 0
+          ? messagesFromObject(value)
+          : isDevinChatRecord(value)
+            ? [value]
+            : [];
+      return parseDevinMessages(input, messages, diagnostics);
     } catch (error) {
       if (!trimmed.includes("\n{") && !trimmed.includes("\n[")) {
         throw new Error(
@@ -59,16 +66,17 @@ export function looksLikeDevinExport(text: string, path = ""): boolean {
     try {
       const value = JSON.parse(trimmed) as unknown;
       if (looksLikeDevinAtif(value)) return true;
-      const messages = Array.isArray(value) ? value : messagesFromObject(value);
+      const messages = Array.isArray(value)
+        ? value
+        : messagesFromObject(value).length > 0
+          ? messagesFromObject(value)
+          : isDevinChatRecord(value)
+            ? [value]
+            : [];
       return messages.some((item) => isDevinChatMessage(item)) && !messages.some((item) => isCursorStyleToolCall(item));
     } catch {
-      const first = trimmed.split(/\r?\n/).find((line) => line.trim() !== "");
-      if (!first) return false;
-      try {
-        return isDevinChatMessage(JSON.parse(first) as unknown);
-      } catch {
-        return false;
-      }
+      const records = jsonlRecords(trimmed);
+      return records.some((item) => isDevinChatMessage(item)) && !records.some((item) => isCursorStyleToolCall(item));
     }
   }
   return false;
@@ -187,7 +195,9 @@ function parseDevinMessages(
   records: unknown[],
   diagnostics: SessionDiagnostics,
 ): NormalizedSession {
-  const sessionId = basenameId(input.path);
+  const sessionId =
+    records.map((record) => asString(asRecord(record)?.["session_id"]) ?? asString(asRecord(record)?.["sessionId"])).find(Boolean) ??
+    fallbackSessionId(input.path);
   const steps: NormalizedStep[] = [];
   const pending = new Map<string, PendingAction>();
   let stepId = 0;
@@ -398,12 +408,21 @@ function looksLikeDevinAtif(value: unknown): boolean {
   return asString(row["session_id"]) !== undefined && asArray(row["steps"])!.some((step) => asRecord(step)?.["tool_calls"]);
 }
 
+function isDevinChatRecord(value: unknown): boolean {
+  const row = asRecord(value);
+  if (!row) return false;
+  if (asRecord(row["chat_message"])) return true;
+  const role = asString(row["role"]);
+  return role === "user" || role === "assistant" || role === "system" || role === "tool";
+}
+
 function isDevinChatMessage(value: unknown): boolean {
   const row = asRecord(value);
   if (!row) return false;
   if (asRecord(row["chat_message"])) return true;
   const chat = row;
   const role = asString(chat["role"]);
+  if (role === "tool" && (chat["tool_call_id"] !== undefined || chat["toolCallId"] !== undefined)) return true;
   if (role === "assistant" && asArray(chat["tool_calls"])) {
     const first = asRecord(asArray(chat["tool_calls"])![0]);
     return Boolean(
@@ -411,6 +430,34 @@ function isDevinChatMessage(value: unknown): boolean {
     );
   }
   return false;
+}
+
+function jsonlRecords(text: string): unknown[] {
+  const records: unknown[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      // Ignore a torn or malformed line while sniffing.
+    }
+  }
+  return records;
+}
+
+function fallbackSessionId(path: string): string {
+  const base = basenameId(path).replace(/[^A-Za-z0-9._-]+/g, "_") || "session";
+  return `${base}-${stablePathHash(path)}`;
+}
+
+function stablePathHash(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
 }
 
 function isCursorStyleToolCall(value: unknown): boolean {

@@ -106,13 +106,7 @@ export function looksLikeCursorExport(text: string, path = ""): boolean {
       const value = JSON.parse(trimmed) as unknown;
       return isCursorJsonValue(value);
     } catch {
-      const first = trimmed.split(/\r?\n/).find((line) => line.trim() !== "");
-      if (!first) return false;
-      try {
-        return isCursorJsonlRecord(JSON.parse(first) as unknown);
-      } catch {
-        return false;
-      }
+      return jsonlRecords(trimmed).some((record) => isCursorJsonlRecord(record));
     }
   }
   return looksLikeCursorMarkdown(trimmed);
@@ -122,7 +116,8 @@ function detectCursorFormat(text: string): "jsonl" | "json" | "markdown" {
   const trimmed = text.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
-      JSON.parse(trimmed);
+      const value = JSON.parse(trimmed) as unknown;
+      if (isCursorJsonlRecord(value) || isBareCursorMessage(value)) return "jsonl";
       return "json";
     } catch {
       return "jsonl";
@@ -137,7 +132,7 @@ function parseCursorJsonl(
   input: CursorParseInput,
   diagnostics: SessionDiagnostics,
 ): { sessionId: string; cwd?: string; trajectory: NormalizedTrajectory } {
-  const parsed = parseJsonl(input.text, { tolerateTornFinalLine: true });
+  const parsed = parseCursorJsonlRecords(input.text);
   diagnostics.tornFinalLine = parsed.tornFinalLine;
   diagnostics.skippedBlank = parsed.skippedBlank;
   diagnostics.skippedMalformed = parsed.skippedMalformed;
@@ -149,8 +144,9 @@ function parseCursorJsonl(
   const messages: CursorMessage[] = [];
   let model: string | undefined;
   let cwd: string | undefined;
-  let sessionId = basenameId(input.path);
+  let sessionId = fallbackSessionId(input.path);
   let status = "completed";
+  let messageIndex = 0;
 
   for (const record of parsed.records) {
     const row = asRecord(record);
@@ -171,8 +167,11 @@ function parseCursorJsonl(
       }
       continue;
     }
-    const message = cursorMessageFromRecord(row, model);
-    if (message) messages.push(message);
+    const message = cursorMessageFromRecord(row, model, messageIndex);
+    if (message) {
+      messages.push(message);
+      messageIndex += 1;
+    }
   }
 
   return foldCursorMessages({
@@ -211,7 +210,7 @@ function parseCursorJson(
     asString(root["sessionId"]) ??
     asString(root["composerId"]) ??
     asString(root["id"]) ??
-    basenameId(input.path);
+    fallbackSessionId(input.path);
   const cwd = asString(root["cwd"]) ?? asString(root["workspace"]) ?? asString(asRecord(root["metadata"])?.["workspace"]);
   const model =
     asString(root["model"]) ??
@@ -223,7 +222,7 @@ function parseCursorJson(
     asArray(root["conversation"]) ??
     asArray(root["bubbles"]) ??
     asArray(asRecord(root["data"])?.["messages"]) ??
-    [];
+    (asString(root["role"]) ? [root] : []);
   const messages = rawMessages
     .map((item, index) => cursorMessageFromUnknown(item, model, index))
     .filter((item): item is CursorMessage => Boolean(item));
@@ -241,20 +240,22 @@ function parseCursorMarkdown(
   diagnostics: SessionDiagnostics,
 ): { sessionId: string; cwd?: string; trajectory: NormalizedTrajectory } {
   const { meta, body } = splitFrontMatter(input.text);
-  const sessionId = meta["session_id"] ?? meta["sessionId"] ?? basenameId(input.path);
+  const sessionId = meta["session_id"] ?? meta["sessionId"] ?? fallbackSessionId(input.path);
   const cwd = meta["cwd"] ?? meta["workspace"];
   const model = meta["model"];
   const messages: CursorMessage[] = [];
   let current: CursorMessage | undefined;
   let pendingTool: { name: string; args: Record<string, unknown>; output: string[] } | undefined;
+  let nextAction = 0;
 
   const flushTool = () => {
     if (!pendingTool || !current) {
       pendingTool = undefined;
       return;
     }
+    nextAction += 1;
     const action = fillAction({
-      actionId: `md-${current.actions.length + 1}`,
+      actionId: `md-${nextAction}`,
       name: pendingTool.name,
       arguments: pendingTool.args,
       outputText: pendingTool.output.join("\n").trim(),
@@ -313,6 +314,7 @@ function foldCursorMessages(args: {
   status?: string;
   messages: CursorMessage[];
 }): { sessionId: string; cwd?: string; trajectory: NormalizedTrajectory } {
+  uniquifyActionIds(args.messages);
   const steps: NormalizedStep[] = [];
   let stepId = 0;
   let model = args.model;
@@ -360,11 +362,19 @@ function foldCursorMessages(args: {
   };
 }
 
-function cursorMessageFromRecord(row: Record<string, unknown>, fallbackModel?: string): CursorMessage | undefined {
+function cursorMessageFromRecord(
+  row: Record<string, unknown>,
+  fallbackModel: string | undefined,
+  index: number,
+): CursorMessage | undefined {
   const role = asString(row["role"]) ?? asString(asRecord(row["message"])?.["role"]);
   if (!role) return undefined;
   const message = asRecord(row["message"]) ?? row;
-  return cursorMessageFromUnknown({ ...message, role, timestamp: row["timestamp"] ?? message["timestamp"] }, fallbackModel, 0);
+  return cursorMessageFromUnknown(
+    { ...message, role, timestamp: row["timestamp"] ?? message["timestamp"] },
+    fallbackModel,
+    index,
+  );
 }
 
 function cursorMessageFromUnknown(value: unknown, fallbackModel: string | undefined, index: number): CursorMessage | undefined {
@@ -575,9 +585,15 @@ function isCursorJsonValue(value: unknown): boolean {
   if (Array.isArray(value)) return value.some((item) => isCursorJsonValue(item));
   const row = asRecord(value);
   if (!row) return false;
-  if (asArray(row["messages"]) || asArray(row["conversation"]) || asArray(row["bubbles"])) return true;
+  const messages = asArray(row["messages"]) ?? asArray(row["conversation"]) ?? asArray(row["bubbles"]);
+  if (messages) {
+    if (messages.some((item) => isDevinFlatToolCall(item)) && !messages.some((item) => isCursorStyleToolCall(item))) {
+      return false;
+    }
+    return true;
+  }
   if (asString(row["composerId"]) || asString(row["schema"])?.includes("cursor")) return true;
-  return isCursorJsonlRecord(row);
+  return isCursorJsonlRecord(row) || isBareCursorMessage(row);
 }
 
 function isCursorJsonlRecord(value: unknown): boolean {
@@ -596,7 +612,91 @@ function looksLikeCursorMarkdown(text: string): boolean {
   return /(?:^|\n)(?:#{1,3}\s+|\*{1,2}|_\*{1,2})?(?:user|assistant|cursor)(?:\*{1,2}|\*{1,2}_)?\s*$/im.test(text);
 }
 
+function isBareCursorMessage(value: unknown): boolean {
+  const row = asRecord(value);
+  if (!row) return false;
+  const role = asString(row["role"]);
+  return (role === "user" || role === "assistant" || role === "system") && row["message"] === undefined && row["content"] !== undefined
+    ? Array.isArray(row["content"]) || asArray(row["tool_calls"])?.some((call) => asRecord(call)?.["function"]) === true
+    : false;
+}
+
+function isDevinFlatToolCall(value: unknown): boolean {
+  const row = asRecord(value);
+  const first = asRecord(asArray(row?.["tool_calls"])?.[0]);
+  return Boolean(first && (first["name"] !== undefined || first["function_name"] !== undefined) && first["function"] === undefined);
+}
+
+function isCursorStyleToolCall(value: unknown): boolean {
+  const first = asRecord(asArray(asRecord(value)?.["tool_calls"])?.[0]);
+  return Boolean(first?.["function"]);
+}
+
+function uniquifyActionIds(messages: CursorMessage[]): void {
+  const seen = new Set<string>();
+  let next = 0;
+  for (const message of messages) {
+    for (const action of message.actions) {
+      if (!action.actionId || seen.has(action.actionId)) {
+        do {
+          next += 1;
+          action.actionId = `cursor-${next}`;
+        } while (seen.has(action.actionId));
+      }
+      seen.add(action.actionId);
+    }
+  }
+}
+
+function parseCursorJsonlRecords(text: string): {
+  records: unknown[];
+  tornFinalLine: boolean;
+  skippedBlank: number;
+  skippedMalformed: number;
+} {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const value = JSON.parse(trimmed) as unknown;
+      if (isCursorJsonlRecord(value) || isBareCursorMessage(value) || asString(asRecord(value)?.["role"])) {
+        return { records: [value], tornFinalLine: false, skippedBlank: 0, skippedMalformed: 0 };
+      }
+    } catch {
+      // Fall through to line-oriented JSONL parsing.
+    }
+  }
+  return parseJsonl(text, { tolerateTornFinalLine: true });
+}
+
+function jsonlRecords(text: string): unknown[] {
+  const records: unknown[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      // Ignore a torn or malformed line while sniffing.
+    }
+  }
+  return records;
+}
+
+function fallbackSessionId(path: string): string {
+  const base = basenameId(path).replace(/[^A-Za-z0-9._-]+/g, "_") || "session";
+  return `${base}-${stablePathHash(path)}`;
+}
+
 function basenameId(path: string): string {
   const base = path.split(/[\\/]/).pop() ?? path;
   return base.replace(/\.(jsonl|json|md|txt)$/i, "");
+}
+
+function stablePathHash(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
 }

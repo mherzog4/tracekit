@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { discoverSessionsDetailed } from "../src/adapters/discover";
 import { FIXTURES } from "./helpers";
 
 async function runCli(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -181,5 +182,44 @@ describe("CLI", () => {
     const validate = await runCli(["validate", atifOut, "--json"], work);
     expect(validate.code).toBe(0);
     expect(JSON.parse(validate.stdout).ok).toBe(true);
+
+    const exportsDir = join(work, "exports");
+    await mkdir(exportsDir, { recursive: true });
+    const copied = join(exportsDir, "chat.jsonl");
+    await writeFile(copied, await readFile(join(FIXTURES, "devin", "sess-devin-chat.jsonl"), "utf8"));
+    const copiedIngest = await runCli(
+      ["ingest", "--path", copied, "--harness", "devin", "--out", join(work, "copied-devin")],
+      work,
+    );
+    expect(copiedIngest.code).toBe(0);
+    expect(JSON.parse(copiedIngest.stdout).session_count).toBe(1);
+
+    const otherDir = join(work, "other");
+    await mkdir(otherDir, { recursive: true });
+    const otherChat = join(otherDir, "chat.jsonl");
+    await writeFile(otherChat, '{"role":"user","content":"Second dump"}\n{"role":"assistant","content":"Noted."}\n');
+    const mergeStore = join(work, "merge-store");
+    expect((await runCli(["ingest", "--path", copied, "--harness", "devin", "--out", mergeStore], work)).code).toBe(0);
+    expect((await runCli(["ingest", "--path", otherChat, "--harness", "devin", "--out", mergeStore], work)).code).toBe(0);
+    const merged = await runCli(["report", "--in", mergeStore, "--format", "json"], work);
+    expect(JSON.parse(merged.stdout).session_count).toBe(2);
+
+    const transcripts = join(work, "agent-transcripts", "sess-rel");
+    await mkdir(transcripts, { recursive: true });
+    await writeFile(join(transcripts, "sess-rel.jsonl"), await readFile(join(FIXTURES, "cursor", "sess-cursor-1.jsonl"), "utf8"));
+    const previousCwd = process.cwd();
+    process.chdir(work);
+    try {
+      const relative = await discoverSessionsDetailed({ paths: ["agent-transcripts"], harnesses: ["cursor"] });
+      expect(relative.sessions).toHaveLength(1);
+    } finally {
+      process.chdir(previousCwd);
+    }
+
+    const filteredRoot = await runCli(
+      ["ingest", "--path", join(work, "agent-transcripts"), "--harness", "pi", "--out", join(work, "pi-store")],
+      work,
+    );
+    expect(filteredRoot.code).not.toBe(0);
   }, 20000);
 });

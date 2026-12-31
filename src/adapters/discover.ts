@@ -95,7 +95,11 @@ async function discoverFromExplicitPath(
   if (!info) return [];
   if (info.isFile()) {
     const sniffed = await sniffHarnessDetailed(path);
-    const harness = sniffed.harness ?? inferHarness(path, options.harnesses) ?? forcedHarness(path, options.harnesses);
+    const harness =
+      selectedExportHarness(path, options.harnesses, await readSessionText(path).catch(() => "")) ??
+      sniffed.harness ??
+      inferHarness(path, options.harnesses) ??
+      forcedHarness(path, options.harnesses);
     if (!harness) {
       skipped.push({
         path,
@@ -108,10 +112,10 @@ async function discoverFromExplicitPath(
     return [{ harness, path, relatedPaths: await relatedPathsFor(harness, path) }];
   }
   if (await isCursorRoot(path)) {
-    return discoverCursor(path);
+    return !options.harnesses || options.harnesses.includes("cursor") ? discoverCursor(path) : [];
   }
   if (await isDevinRoot(path)) {
-    return discoverDevin(path);
+    return !options.harnesses || options.harnesses.includes("devin") ? discoverDevin(path) : [];
   }
   if (await isClaudeRoot(path)) {
     return discoverClaude(path);
@@ -215,13 +219,18 @@ async function discoverPi(root: string): Promise<DiscoveredSession[]> {
 
 async function isCursorRoot(path: string): Promise<boolean> {
   const normalized = path.replace(/\\/g, "/");
-  if (normalized.endsWith("/.cursor") || normalized.endsWith(".cursor") || normalized.endsWith("/agent-transcripts")) {
+  if (
+    normalized.endsWith("/.cursor") ||
+    normalized.endsWith(".cursor") ||
+    normalized === "agent-transcripts" ||
+    normalized.endsWith("/agent-transcripts")
+  ) {
     return true;
   }
   const projects = join(path, "projects");
   if (!(await exists(projects))) return false;
   const files = await walk(projects);
-  return files.some((file) => file.replace(/\\/g, "/").includes("/agent-transcripts/"));
+  return files.some((file) => /(?:^|[\\/])agent-transcripts[\\/]/.test(file.replace(/\\/g, "/")));
 }
 
 async function isDevinRoot(path: string): Promise<boolean> {
@@ -240,7 +249,7 @@ async function discoverCursor(root: string): Promise<DiscoveredSession[]> {
   const found: DiscoveredSession[] = [];
   for (const file of files) {
     if (!/\.(jsonl|txt)$/i.test(file)) continue;
-    if (!file.replace(/\\/g, "/").includes("/agent-transcripts/")) continue;
+    if (!/(?:^|[\\/])agent-transcripts[\\/]/.test(file.replace(/\\/g, "/"))) continue;
     if (isCursorSubagentPath(file)) continue;
     found.push({ harness: "cursor", path: file, relatedPaths: await cursorRelated(file) });
   }
@@ -287,6 +296,14 @@ function isSessionCandidate(path: string): boolean {
 
 function isOptionalExportFile(path: string): boolean {
   return /\.(json|md|txt)$/i.test(path);
+}
+
+function selectedExportHarness(path: string, allowed: HarnessName[] | undefined, text: string): HarnessName | undefined {
+  if (!allowed || allowed.length !== 1) return undefined;
+  const harness = allowed[0];
+  if (harness === "cursor" && looksLikeCursorExport(text, path)) return "cursor";
+  if (harness === "devin" && looksLikeDevinExport(text, path)) return "devin";
+  return undefined;
 }
 
 function forcedHarness(path: string, allowed?: HarnessName[]): HarnessName | undefined {
@@ -353,7 +370,7 @@ async function sniffHarnessDetailed(
     if (record["sessionId"] !== undefined || record["parentUuid"] !== undefined) {
       return { harness: "claude-code", corrupt: false };
     }
-    if (record["role"] === "user" || record["role"] === "assistant" || record["type"] === "turn_ended") {
+    if (record["type"] === "turn_ended" || ((record["role"] === "user" || record["role"] === "assistant") && record["message"])) {
       return { harness: "cursor", corrupt: false };
     }
     return { corrupt: false };
