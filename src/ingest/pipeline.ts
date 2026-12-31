@@ -5,8 +5,8 @@ import { sessionToAtifJsonl } from "../atif/document";
 import { validateAtifJsonl } from "../atif/validator";
 import { emptyDiscoveryError, invalidDataError } from "../cli/errors";
 import { runDetectors } from "../detectors/index";
-import type { NormalizedSession } from "../model/types";
-import { commitIndex, persistSession, type StoreIndex } from "../store/store";
+import type { NormalizedSession, NormalizedTrajectory } from "../model/types";
+import { commitIndex, persistSession, readIndexedSession, type StoreIndex } from "../store/store";
 
 export interface IngestSkip {
   path: string;
@@ -52,7 +52,8 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
       (session) =>
         Effect.promise(async () => {
           try {
-            const jsonl = sessionToAtifJsonl(session, runDetectors(session));
+            const merged = options.replace ? session : await mergeStoredTrajectories(options.out, session);
+            const jsonl = sessionToAtifJsonl(merged, runDetectors(merged));
             const validated = validateAtifJsonl(jsonl, { strict: true });
             if (!validated.ok) {
               return {
@@ -65,8 +66,8 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
                 },
               };
             }
-            const entry = await persistSession(options.out, session, jsonl);
-            return { ok: true as const, entry, session };
+            const entry = await persistSession(options.out, merged, jsonl);
+            return { ok: true as const, entry, session: merged };
           } catch (error) {
             return {
               ok: false as const,
@@ -96,13 +97,13 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     }
   }
 
-  await commitIndex(options.out, persisted, { merge: !options.replace });
   if (options.strict && skipped.length > 0) {
     throw invalidDataError(
       `strict ingest failed: skipped ${skipped.length} session(s); first: ${skipped[0]?.message ?? "unknown"}`,
       { skipped },
     );
   }
+  await commitIndex(options.out, persisted, { merge: !options.replace });
   const summary: IngestSummary = {
     ok: skipped.length === 0,
     command: "ingest",
@@ -124,6 +125,22 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     }));
   }
   return summary;
+}
+
+async function mergeStoredTrajectories(outDir: string, incoming: NormalizedSession): Promise<NormalizedSession> {
+  const existing = await readIndexedSession(outDir, incoming.sessionId).catch(() => undefined);
+  if (!existing) return incoming;
+  const byId = new Map<string, NormalizedTrajectory>();
+  for (const trajectory of existing.trajectories) byId.set(trajectory.trajectoryId, trajectory);
+  for (const trajectory of incoming.trajectories) byId.set(trajectory.trajectoryId, trajectory);
+  const trajectories = [...byId.values()];
+  for (const trajectory of trajectories) {
+    const children = trajectories
+      .filter((item) => item.parentTrajectoryId === trajectory.trajectoryId)
+      .map((item) => item.trajectoryId);
+    if (children.length > 0) trajectory.childTrajectoryIds = [...new Set([...(trajectory.childTrajectoryIds ?? []), ...children])];
+  }
+  return { ...incoming, trajectories };
 }
 
 function toSkip(failure: LoadFailure): IngestSkip {

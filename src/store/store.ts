@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { sessionsFromAtifJsonl } from "../atif/from-atif";
@@ -63,7 +63,7 @@ export async function persistSession(
   body: string,
 ): Promise<StoreIndex["sessions"][number]> {
   await mkdir(join(outDir, "sessions"), { recursive: true, mode: 0o700 });
-  const file = storeRelativePath(session.sessionId);
+  const file = storeVersionedPath(session.sessionId, body);
   await writeFileAtomic(join(outDir, file), body, 0o600);
   return {
     session_id: session.sessionId,
@@ -71,6 +71,17 @@ export async function persistSession(
     source_path: session.sourcePath,
     file,
   };
+}
+
+export async function readIndexedSession(
+  dir: string,
+  sessionId: string,
+): Promise<NormalizedSession | undefined> {
+  const index = await readIndexIfPresent(dir);
+  const entry = index.sessions.find((item) => item.session_id === sessionId);
+  if (!entry) return undefined;
+  const text = await readFile(resolveStoreFile(dir, entry.file), "utf8");
+  return sessionsFromAtifJsonl(text, entry.source_path)[0];
 }
 
 export async function commitIndex(
@@ -155,6 +166,13 @@ export function storeFileName(sessionId: string): string {
   return `${prefix}-${hash}.atif.jsonl`;
 }
 
+export function storeVersionedPath(sessionId: string, body: string): string {
+  const base = storeFileName(sessionId).replace(/\.atif\.jsonl$/, "");
+  const digest = createHash("sha256").update(body).digest("hex").slice(0, 12);
+  const nonce = randomBytes(4).toString("hex");
+  return `sessions/${base}.${digest}.${nonce}.atif.jsonl`;
+}
+
 async function readIndexIfPresent(dir: string): Promise<StoreIndex> {
   const indexPath = join(dir, "index.json");
   const info = await stat(indexPath).catch(() => undefined);
@@ -234,11 +252,41 @@ async function withStoreLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") throw error;
+      if (await reclaimStaleLock(lockPath)) continue;
       if (Date.now() - started > 30_000) {
         throw new Error(`timed out waiting for store lock at ${lockPath}`);
       }
       await sleep(25);
     }
+  }
+}
+
+async function reclaimStaleLock(lockPath: string): Promise<boolean> {
+  try {
+    const info = await stat(lockPath);
+    const text = (await readFile(lockPath, "utf8")).trim();
+    const pid = Number(text);
+    const ageMs = Date.now() - info.mtimeMs;
+    if ((!Number.isInteger(pid) || pid <= 0) && ageMs > 2_000) {
+      await unlink(lockPath);
+      return true;
+    }
+    if (Number.isInteger(pid) && pid > 0 && !pidAlive(pid)) {
+      await unlink(lockPath);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
 }
 

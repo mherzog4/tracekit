@@ -47,6 +47,9 @@ export async function loadDiscoveredStream(
         Effect.promise(async () => {
           try {
             const session = await loadOne(item.harness, item.path, item.relatedPaths);
+            if (isCorruptEmptySession(session)) {
+              throw new Error(`corrupt session file: ${item.path}`);
+            }
             return { ok: true as const, session };
           } catch (error) {
             return { ok: false as const, failure: classifyLoadFailure(item, error) };
@@ -64,6 +67,11 @@ export async function loadDiscoveredStream(
     sessions: linkPiParentSessions(joinCodexSessions(sessions)),
     failures,
   };
+}
+
+function isCorruptEmptySession(session: NormalizedSession): boolean {
+  const steps = session.trajectories.reduce((sum, trajectory) => sum + trajectory.steps.length, 0);
+  return steps === 0 && (session.diagnostics?.skippedMalformed ?? 0) > 0;
 }
 
 function classifyLoadFailure(item: DiscoveredSession, error: unknown): LoadFailure {

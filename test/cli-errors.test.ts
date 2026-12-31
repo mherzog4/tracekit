@@ -110,6 +110,48 @@ describe("CLI errors and filters", () => {
     expect(JSON.parse(report.stdout).session_count).toBe(2);
   });
 
+  test("parent-only Codex reingest keeps previously stored subagent trajectories", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-cli-"));
+    const store = join(work, "store");
+    const parent = join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-10-00-cx-parent.jsonl");
+    const child = join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl");
+    const first = await runCli(["ingest", "--path", parent, "--path", child, "--out", store], work);
+    expect(first.code).toBe(0);
+    const second = await runCli(["ingest", "--path", parent, "--out", store], work);
+    expect(second.code).toBe(0);
+    const { readStore } = await import("../src/store/store");
+    const sessions = await readStore(store);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.trajectories.length).toBeGreaterThan(1);
+  });
+
+  test("strict replace with only corrupt input leaves the previous store intact", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-cli-"));
+    const store = join(work, "store");
+    const first = await runCli(
+      ["ingest", "--path", join(FIXTURES, "pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl"), "--out", store],
+      work,
+    );
+    expect(first.code).toBe(0);
+    const bad = join(work, "bad.jsonl");
+    await writeFile(bad, "{this is not json\n");
+    const strict = await runCli(["ingest", "--path", bad, "--out", store, "--strict", "--replace"], work);
+    expect(strict.code).toBe(4);
+    const report = await runCli(["report", "--in", store, "--format", "json"], work);
+    expect(report.code).toBe(0);
+    expect(JSON.parse(report.stdout).session_count).toBe(1);
+  });
+
+  test("fully malformed native sessions are skipped under strict ingest", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-cli-"));
+    const dir = join(work, ".claude", "projects", "demo");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "sess-cc-1.jsonl"), "{not-json\n{still-bad\n");
+    const store = join(work, "store");
+    const ingest = await runCli(["ingest", "--path", dir, "--out", store, "--strict"], work);
+    expect(ingest.code).toBe(4);
+  });
+
   test("concurrent ingests do not corrupt index.json", async () => {
     const work = await mkdtemp(join(tmpdir(), "tracekit-cli-"));
     const store = join(work, "store");

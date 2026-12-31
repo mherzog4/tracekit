@@ -53,6 +53,18 @@ describe("store", () => {
     expect(sessions[0]?.sessionId).toBe("sess-cc-1");
   });
 
+  test("stale store locks are reclaimed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tracekit-store-"));
+    await writeFile(join(dir, "index.lock"), "999999\n");
+    const session = parseClaudeCodeSession({
+      sessionPath: "sess.jsonl",
+      sessionText: await readFixture("claude-code", "sess-cc-1.jsonl"),
+    });
+    await writeStore(dir, [session], new Map([[session.sessionId, sessionToAtifJsonl(session)]]));
+    const sessions = await readStore(dir);
+    expect(sessions).toHaveLength(1);
+  });
+
   test("merge keeps previously stored harnesses", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tracekit-store-"));
     const claude = parseClaudeCodeSession({

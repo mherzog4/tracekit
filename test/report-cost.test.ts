@@ -128,4 +128,116 @@ describe("wasted tokens and costs", () => {
     expect(report.waste.totals.wasted_tokens).toBe(60);
     expect(report.waste.totals.cost.reported_usd).toBeCloseTo(0.01);
   });
+
+  test("fork-only findings resolve copied steps to the original trajectory", () => {
+    const session = makeSession({
+      sessionId: "fork-only",
+      trajectories: [
+        {
+          trajectoryId: "fork-only",
+          sessionId: "fork-only",
+          harness: "pi",
+          model: "claude-sonnet-4-5",
+          steps: [
+            step(1, "agent", "edit", [], {
+              metrics: { inputTokens: 40, outputTokens: 10, costUsd: 0.02, costSource: "reported" },
+              eventIds: ["e1"],
+            }),
+            step(2, "agent", "verified", [], { stopReason: "completed" }),
+          ],
+          status: "completed",
+          sourcePath: "memory",
+        },
+        {
+          trajectoryId: "fork-only#fork-1",
+          sessionId: "fork-only",
+          harness: "pi",
+          model: "claude-sonnet-4-5",
+          parentTrajectoryId: "fork-only",
+          parentReason: "fork",
+          steps: [
+            step(1, "agent", "edit", [
+              {
+                actionId: "w1",
+                name: "Write",
+                arguments: { path: "src/a.ts" },
+                outputText: "ok",
+                errored: false,
+                canonicalType: "file_write",
+                path: "src/a.ts",
+              },
+            ], {
+              metrics: { inputTokens: 40, outputTokens: 10, costUsd: 0.02, costSource: "reported" },
+              eventIds: ["e1"],
+              originalTrajectoryId: "fork-only",
+              originalTrajectoryReason: "fork",
+              stopReason: "completed",
+            }),
+          ],
+          status: "completed",
+          sourcePath: "memory",
+        },
+      ],
+    });
+    const report = buildReport([session], "2026-10-30T00:00:00Z");
+    expect(report.findings.some((finding) => finding.detector === "verification_skip")).toBe(true);
+    expect(report.waste.totals.wasted_tokens).toBe(50);
+    expect(report.waste.totals.cost.reported_usd).toBeCloseTo(0.02);
+  });
+
+  test("model buckets follow the step model after a switch", () => {
+    const session = makeSession({
+      trajectories: [
+        {
+          trajectoryId: "traj-1",
+          sessionId: "sess-1",
+          harness: "claude-code",
+          model: "claude-opus-4",
+          steps: [
+            step(1, "user", "go"),
+            step(2, "agent", "retry", [
+              {
+                actionId: "a1",
+                name: "Bash",
+                arguments: { command: "pytest" },
+                outputText: "fail",
+                errored: true,
+                command: "pytest",
+                canonicalType: "shell_command",
+              },
+            ], { model: "claude-sonnet-4-5", metrics: { inputTokens: 100, outputTokens: 20 } }),
+            step(3, "agent", "retry", [
+              {
+                actionId: "a2",
+                name: "Bash",
+                arguments: { command: "pytest" },
+                outputText: "fail",
+                errored: true,
+                command: "pytest",
+                canonicalType: "shell_command",
+              },
+            ], { model: "claude-sonnet-4-5", metrics: { inputTokens: 100, outputTokens: 20 } }),
+            step(4, "agent", "retry", [
+              {
+                actionId: "a3",
+                name: "Bash",
+                arguments: { command: "pytest" },
+                outputText: "fail",
+                errored: true,
+                command: "pytest",
+                canonicalType: "shell_command",
+              },
+            ], { model: "claude-opus-4", metrics: { inputTokens: 100, outputTokens: 20 } }),
+          ],
+          status: "completed",
+          sourcePath: "memory",
+        },
+      ],
+    });
+    const report = buildReport([session], "2026-10-30T00:00:00Z");
+    const sonnet = report.waste.by_model.find((bucket) => bucket.key === "claude-sonnet-4-5");
+    const opus = report.waste.by_model.find((bucket) => bucket.key === "claude-opus-4");
+    expect(sonnet?.wasted_tokens).toBe(240);
+    expect(opus?.wasted_tokens).toBe(120);
+  });
 });

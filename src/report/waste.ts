@@ -62,7 +62,16 @@ export function buildWasteReport(
     for (const ref of attributed) overall.set(stepKey(ref), ref);
     addFinding(byMode, finding.detector, finding, attributed);
     addFinding(byHarness, findingHarness(finding, sessions), finding, attributed);
-    addFinding(byModel, findingModel(finding, sessions), finding, attributed);
+    const models = new Set(attributed.map((ref) => ref.step.model ?? ref.trajectory.model ?? "unknown"));
+    if (models.size === 0) models.add(findingModel(finding, sessions));
+    for (const model of models) {
+      addFinding(
+        byModel,
+        model,
+        finding,
+        attributed.filter((ref) => (ref.step.model ?? ref.trajectory.model ?? "unknown") === model),
+      );
+    }
   }
 
   return {
@@ -108,10 +117,28 @@ function attributedSteps(
   for (const stepId of ids) {
     const ref = steps.get(`${session.sessionId}\0${trajectory.trajectoryId}\0${stepId}`);
     if (!ref) continue;
-    if (ref.step.originalTrajectoryId) continue;
-    out.push(ref);
+    const resolved = resolveCopiedStep(ref, sessions, steps);
+    if (resolved) out.push(resolved);
   }
   return out;
+}
+
+function resolveCopiedStep(
+  ref: StepRef,
+  sessions: NormalizedSession[],
+  steps: Map<string, StepRef>,
+): StepRef | undefined {
+  const originalId = ref.step.originalTrajectoryId;
+  if (!originalId) return ref;
+  const session = sessions.find((item) => item.sessionId === ref.session.sessionId);
+  const original = session?.trajectories.find((item) => item.trajectoryId === originalId);
+  if (!session || !original) return ref;
+  const match =
+    original.steps.find((step) =>
+      Boolean(ref.step.eventIds?.some((id) => step.eventIds?.includes(id))),
+    ) ?? original.steps.find((step) => step.stepId === ref.step.stepId);
+  if (!match) return ref;
+  return steps.get(`${session.sessionId}\0${original.trajectoryId}\0${match.stepId}`) ?? ref;
 }
 
 function addFinding(
