@@ -5,17 +5,27 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        node: ["22"]
+        os: [ubuntu-24.04, macos-latest]
+        node: ["22.24.0", "26.15.1"]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -37,11 +47,20 @@ jobs:
         run: bun run build:lib
       - name: Smoke Node CLI
         run: node dist/cli.js --help
+      - name: Smoke Bun CLI bundle
+        run: bun dist/cli.js --help
       - name: Smoke Node library import
         run: node --input-type=module -e "import { validateAtifJsonl } from './dist/index.js'; if (typeof validateAtifJsonl !== 'function') process.exit(1)"
-      - name: Archive round-trip on Node 22
+      - name: Archive round-trip on Node
         run: node --experimental-strip-types test/archive-node-smoke.ts
+      - name: npm pack dry-run
+        run: npm pack --dry-run
+      - name: Tarball smoke on Node and Bun
+        run: bun run smoke:pack
       - name: Build standalone binary
         run: bun run build:bin
       - name: Smoke standalone binary
-        run: ./dist/tracekit --help
+        run: bun run smoke:bin
+      - name: Bundle size and startup budget
+        if: matrix.os == 'ubuntu-24.04' && matrix.node == '22.24.0'
+        run: bun run check:bundle

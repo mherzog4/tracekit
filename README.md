@@ -2,7 +2,25 @@
 
 TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, and pi sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
 
-It is built for agent-first use: fast startup, machine-readable JSON/NDJSON, and a Node 22+ / Bun dual-compatible CLI (`npx tracekit`).
+It is built for agent-first use: fast startup, machine-readable JSON/NDJSON, and a Node 22+ / Bun dual-compatible CLI (`npx @tracekit/cli`). The npm package is `@tracekit/cli` because unscoped `tracekit` on npm is an unrelated stack-trace library. The installed binary is still `tracekit`.
+
+## Install
+
+```bash
+# npm / npx (Node 22+)
+npx @tracekit/cli --help
+npm install -g @tracekit/cli
+tracekit --help
+
+# Bun
+bunx @tracekit/cli --help
+
+# Homebrew (macOS and Linux)
+brew tap mherzog4/tracekit https://github.com/mherzog4/tracekit.git
+brew install tracekit
+```
+
+Standalone binaries for macOS arm64/x64 and Linux arm64/x64 are attached to each [GitHub Release](https://github.com/mherzog4/tracekit/releases), with a `SHA256SUMS` file.
 
 ## Quickstart
 
@@ -92,7 +110,7 @@ bun src/cli.ts validate trajectories.atif.jsonl --json
 ```
 
 ```ts
-import { validateAtifJsonl } from "tracekit";
+import { validateAtifJsonl } from "@tracekit/cli";
 const result = validateAtifJsonl(text, { strict: true });
 ```
 
@@ -159,10 +177,15 @@ bun run typecheck
 bun run check:detectors
 bun run benchmark:detectors
 bun run build:node
+bun run build:lib
 bun run build:bin
+bun run smoke:pack
+bun run smoke:bin
 ```
 
-CI runs typecheck, `bun test`, the official ATIF JSON Schema check, detector purity, the detector benchmark, the Node CLI bundle, and the compiled binary on Node 22.
+CI runs typecheck, `bun test`, the official ATIF JSON Schema check, detector purity, the detector benchmark, npm tarball smoke tests on Node and Bun, and the compiled binary on Ubuntu and macOS with Node 22 and current Node LTS.
+
+Tag `vX.Y.Z` to publish `@tracekit/cli` with npm provenance, attach checksummed native binaries, and update `Formula/tracekit.rb`. Use the Release workflow's `workflow_dispatch` dry run before the first real publish. Publishing requires the `NPM_TOKEN` repository secret.
 
 ## License
 

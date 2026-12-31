@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "tracekit",
+      "name": "@tracekit/cli",
       "dependencies": {
         "@effect/cli": "0.77.2",
         "@effect/platform": "0.97.4",
