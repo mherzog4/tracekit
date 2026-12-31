@@ -13,13 +13,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: ${{ matrix.os }} / Node ${{ matrix.node }}
-    runs-on: ${{ matrix.os }}
+  test-ubuntu:
+    name: ubuntu-24.04 / Node ${{ matrix.node }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
         node: ["22.24.0", "26.15.1"]
     steps:
       - uses: actions/checkout@v5
@@ -63,5 +62,56 @@ jobs:
       - name: Smoke standalone binary
         run: bun run smoke:bin
       - name: Bundle size and startup budget
-        if: matrix.os == 'ubuntu-24.04' && matrix.node == '22.24.0'
+        if: matrix.node == '22.24.0'
         run: bun run check:bundle
+
+  test-macos:
+    name: macos-latest / Node ${{ matrix.node }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        node: ["22.24.0", "26.15.1"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Test
+        run: bun test
+      - name: Official ATIF JSON Schema
+        run: bun test test/atif-schema.test.ts
+      - name: Detector purity
+        run: bun run check:detectors
+      - name: Detector precision/recall benchmark
+        run: bun run benchmark:detectors
+      - name: Build Node CLI bundle
+        run: bun run build:node
+      - name: Build Node library bundle
+        run: bun run build:lib
+      - name: Smoke Node CLI
+        run: node dist/cli.js --help
+      - name: Smoke Bun CLI bundle
+        run: bun dist/cli.js --help
+      - name: Smoke Node library import
+        run: node --input-type=module -e "import { validateAtifJsonl } from './dist/index.js'; if (typeof validateAtifJsonl !== 'function') process.exit(1)"
+      - name: Archive round-trip on Node
+        run: node --experimental-strip-types test/archive-node-smoke.ts
+      - name: npm pack dry-run
+        run: npm pack --dry-run
+      - name: Tarball smoke on Node and Bun
+        run: bun run smoke:pack
+      - name: Build standalone binary
+        run: bun run build:bin
+      - name: Smoke standalone binary
+        run: bun run smoke:bin
