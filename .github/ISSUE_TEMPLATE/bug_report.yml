@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Do not paste real session logs, secrets, or unredacted exports.
-        For redaction leaks, use the private security advisory form instead of this issue.
+        For redaction leaks, follow SECURITY.md instead of this issue.
   - type: textarea
     id: summary
     attributes:

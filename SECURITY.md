@@ -4,9 +4,9 @@
 
 Report security issues privately. Do **not** open a public GitHub issue that contains secrets, credentials, personal data, or unredacted session text.
 
-Preferred channel: [GitHub private vulnerability reporting](https://github.com/mherzog4/tracekit/security/advisories/new).
+Preferred channel, when enabled: [GitHub private vulnerability reporting](https://github.com/mherzog4/tracekit/security/advisories/new).
 
-If that form is unavailable, open a GitHub issue that says a private report is needed and omit all sensitive details. A maintainer will follow up with a private channel.
+Private vulnerability reporting is currently disabled on this repository. Until it is enabled, open a GitHub issue titled `Private security report needed` and omit all sensitive details. A maintainer will follow up with a private channel.
 
 ## Redaction leaks
 

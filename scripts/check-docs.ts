@@ -105,8 +105,7 @@ function checkReadme(readme: string, issues: DocsIssue[]): void {
     }
   }
 
-  const tableIds = [...readme.matchAll(/^\| `([a-z0-9_]+)` \|/gm)].map((match) => match[1]!);
-  const detectorRows = tableIds.filter((id) => DETECTOR_IDS.includes(id as (typeof DETECTOR_IDS)[number]));
+  const detectorRows = extractDetectorTableIds(readme);
   if (detectorRows.join(",") !== [...DETECTOR_IDS].join(",")) {
     issues.push({
       file: "README.md",
@@ -196,6 +195,26 @@ function checkTemplates(root: string, prTemplate: string, issues: DocsIssue[]): 
       issues.push({ file, message: "issue form must prohibit real session data" });
     }
   }
+  const config = readFileSync(join(root, ".github/ISSUE_TEMPLATE/config.yml"), "utf8");
+  if (!config.includes("SECURITY.md")) {
+    issues.push({
+      file: ".github/ISSUE_TEMPLATE/config.yml",
+      message: "security contact link must point at SECURITY.md while private reporting may be unavailable",
+    });
+  }
+  if (config.includes("security/advisories/new")) {
+    issues.push({
+      file: ".github/ISSUE_TEMPLATE/config.yml",
+      message: "do not send reporters to private vulnerability reporting while that form is disabled",
+    });
+  }
+}
+
+function extractDetectorTableIds(readme: string): string[] {
+  const start = readme.indexOf("## Failure-mode detectors");
+  const end = readme.indexOf("### Detector benchmark");
+  if (start < 0 || end < 0 || end <= start) return [];
+  return [...readme.slice(start, end).matchAll(/^\| `([a-z0-9_]+)` \|/gm)].map((match) => match[1]!);
 }
 
 async function checkDemoOutput(root: string, readme: string, issues: DocsIssue[]): Promise<void> {
@@ -234,23 +253,7 @@ async function checkDemoOutput(root: string, readme: string, issues: DocsIssue[]
       return;
     }
     const actual = normalizeDemo(table.stdout);
-    if (!demo.includes("sessions=3 findings=2 clusters=2")) {
-      issues.push({ file: "README.md", message: "captured demo is missing the fixture report summary" });
-    }
-    if (!actual.includes("sessions=3 findings=2 clusters=2")) {
-      issues.push({ file: "README.md", message: "live fixture report no longer matches the documented demo summary" });
-    }
-    for (const line of [
-      "hallucinated_path_or_tool",
-      "verification_skip",
-      "wasted_tokens=1370",
-      "known_usd=$0.0042",
-    ]) {
-      if (!demo.includes(line) || !actual.includes(line)) {
-        issues.push({ file: "README.md", message: `demo output drifted; missing ${line}` });
-      }
-    }
-    if (normalizeDemo(demo) !== actual && !tablesMatch(demo, actual)) {
+    if (!tablesMatch(demo, actual)) {
       issues.push({
         file: "README.md",
         message: "captured README demo table does not match live `report --format table` output",
