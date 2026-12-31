@@ -4,7 +4,9 @@ TraceKit inspects local coding-agent sessions. Those sessions often contain sour
 
 ## Local store
 
-`tracekit ingest` writes the original, unredacted sessions to `.tracekit/` (or the directory passed to `--out`), including `index.json`, per-session ATIF files, and a private SQLite/FTS5 cache (`index.sqlite`). Files are created with private permissions (`0700` directories, `0600` files), but the store still contains raw trajectory text.
+`tracekit ingest` and `tracekit hook` write the original, unredacted sessions to `.tracekit/` (or the directory passed to `--out`), including `index.json`, per-session ATIF files, a private SQLite/FTS5 cache (`index.sqlite`), and hook retry state (`hook-state.json`). Files are created with private permissions (`0700` directories, `0600` files), but the store still contains raw trajectory text.
+
+`tracekit hook` reads one local session and prints a redacted summary. It does not send session data over the network.
 
 The local store is a working cache, not a sanitized export. Do not share `.tracekit/` or commit it.
 
@@ -18,7 +20,7 @@ If you ingested to another directory, delete that directory instead.
 
 ## Exports and reports
 
-`tracekit export` and `tracekit report` redact by default. Pass `--no-redact` only when you need the raw text and will handle it yourself.
+`tracekit export`, `tracekit report`, and `tracekit hook` redact by default. Pass `--no-redact` only when you need the raw text and will handle it yourself.
 
 Default `tracekit report` makes no network calls. `tracekit report --name-clusters` is an explicit opt-in that sends redacted, size-limited cluster summaries to the model endpoint you configure (`--llm-provider`, `--llm-model`, `--llm-endpoint`). Full transcripts are not uploaded. `--no-redact` affects report output only; the naming pass still redacts what it sends. Cached names are stored locally (`<store>/llm-cluster-names.json` for a store directory).
 

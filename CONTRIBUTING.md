@@ -37,6 +37,7 @@ bun run build:lib
 | Path | Role |
 | --- | --- |
 | `src/cli.ts`, `src/cli/` | Effect CLI, flags, and exit codes |
+| `src/hooks/` | Post-run hook parsing, single-session analysis, and install templates |
 | `src/adapters/` | Harness parsers and discovery |
 | `src/atif/` | ATIF v2.0 documents, validation, archives |
 | `src/model/` | Plain TypeScript session and finding types |

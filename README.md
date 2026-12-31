@@ -132,6 +132,14 @@ Ingest merges into an existing store by default and reparses only new or changed
 
 Search the local index with `tracekit search <query> --in .tracekit`. Search prints JSON and redacts by default. Existing stores migrate automatically; `tracekit rebuild-index --in .tracekit` rebuilds the SQLite/FTS5 cache from stored ATIF files.
 
+After a coding-agent run, `tracekit hook` analyzes that one session, updates only that session in the store, and prints a redacted JSON summary. Optional integrations cover Claude Code and Codex `Stop` hooks plus herdr and pi post-run hooks. Hooks report by default, fail open, and never send session data over the network. Install and uninstall steps are in [docs/hooks.md](docs/hooks.md).
+
+```bash
+bun src/cli.ts hook --path test/fixtures/claude-code/sess-cc-1.jsonl --out .tracekit
+bun src/cli.ts hook install --target claude-code
+bun src/cli.ts hook uninstall --target claude-code
+```
+
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
 
 Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `--name-clusters` to add a short `label` and `summary` to each existing cluster. That pass never changes detector findings or cluster membership. Only redacted, size-limited cluster summaries are sent. Transcript text is treated as untrusted data, and model output is validated with `effect/Schema`. Results are cached by redacted summary hash plus provider, model, and endpoint. `--max-llm-tokens` and `--max-llm-cost` cap spend; usage is reported on the named report. Provider failure, timeout, budget exhaustion, or invalid output falls back to deterministic cluster names. Remote `--llm-endpoint` values must use HTTPS; HTTP is allowed only on loopback. `--llm-cache` must point at a TraceKit cache file, not an existing export.
@@ -147,16 +155,18 @@ Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `-
 | `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, eval/SFT/DPO JSONL, or Harbor task directories |
 | `tracekit search` | Full-text search the local SQLite/FTS5 index; JSON and redacted by default |
 | `tracekit rebuild-index` | Rebuild `.tracekit/index.sqlite` from stored ATIF session files |
+| `tracekit hook` | Analyze one completed session, update only that session, and print a redacted JSON summary |
 | `tracekit validate` | Validate `.atif.jsonl`, `.atif-e.jsonl`, or `.atif.tar.zst` |
 
 Common flags:
 
 | Flag | Commands | Meaning |
 | --- | --- | --- |
-| `--path` | `ingest` | Explicit session file or directory; repeatable |
-| `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, `pi`, or `opencode` |
-| `--out` | `ingest`, `export` | Store directory or export path |
+| `--path` | `ingest`, `hook` | Explicit session file or directory; repeatable for `ingest` |
+| `--harness` | `ingest`, `report`, `export`, `hook` | Limit to `claude-code`, `codex-cli`, `pi`, or `opencode` |
+| `--out` | `ingest`, `export`, `hook` | Store directory or export path |
 | `--in` | `report`, `export`, `search`, `rebuild-index` | Store directory or ATIF export |
+| `--timeout-ms` / `--feedback` / `--max-retries` | `hook` | Time budget, opt-in continuation, and loop-guard retry cap |
 | `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
 | `--harbor-out` | `export` | Materialize Harbor task directories from `--format evals` |
 | `--min-quality` | `export` | Drop DPO pairs below this `0..1` score; requires `--format dpo` |
@@ -178,7 +188,7 @@ Run `tracekit --help` or `tracekit <command> --help` for the full flag list.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Success |
+| 0 | Success. `tracekit hook run` also exits 0 on analysis errors so a hook cannot block the agent |
 | 2 | Invalid usage or flags |
 | 3 | Missing input: nonexistent `--path`, empty discovery, or missing store |
 | 4 | Invalid data, including `--strict` ingest skips and failed validation |

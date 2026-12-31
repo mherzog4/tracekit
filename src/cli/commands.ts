@@ -18,6 +18,7 @@ import { validateDpoJsonl, validateEvalJsonl, validateSftJsonl } from "../export
 import { sessionsToSftJsonl } from "../export/sft";
 import type { EvalCase } from "../export/types";
 import { HARNESS_NAMES } from "../adapters/registry";
+import { hookCommand } from "./hook-commands";
 import { runIngest, runRebuildIndex } from "../ingest/pipeline";
 import { writeFileAtomic } from "../io/atomic";
 import {
@@ -473,6 +474,7 @@ export const rootCommand = Command.make("tracekit").pipe(
     searchCommand,
     rebuildIndexCommand,
     validateCommand,
+    hookCommand,
     atlasCommand,
   ]),
 );
