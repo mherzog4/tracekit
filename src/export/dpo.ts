@@ -2,10 +2,11 @@ import { runDetectors } from "../detectors/index";
 import type { Finding, NormalizedSession, NormalizedStep, NormalizedTrajectory } from "../model/types";
 import { dedupExamples } from "./dedup";
 import { toJsonl } from "./evals";
-import { firstUserText, sharedPrefixLength, stepsToMessages } from "./messages";
+import { firstUserText, messageNearText, sharedPrefixLength, stepsToMessages } from "./messages";
 import {
   isFailingTrajectory,
   isSuccessfulTrajectory,
+  recoveredAfterFailure,
   scoreDpoPair,
   scoreTrajectory,
   trajectoryFindings,
@@ -22,8 +23,7 @@ export function sessionsToDpoPairs(sessions: NormalizedSession[], minQuality = 0
   const filtered = pairs.filter((pair) => pair.quality >= minQuality);
   return dedupExamples(filtered, {
     exactKey: (row) => ({ prompt: row.prompt, chosen: row.chosen, rejected: row.rejected }),
-    nearText: (row) =>
-      [...row.prompt, ...row.chosen, ...row.rejected].map((message) => `${message.role}:${message.content}`).join("\n"),
+    nearText: (row) => messageNearText([...row.prompt, ...row.chosen, ...row.rejected]),
     quality: (row) => row.quality,
     id: (row) => row.id,
   });
@@ -88,12 +88,9 @@ function recoveryPairs(session: NormalizedSession, findings: Finding[]): DpoPair
   for (const trajectory of session.trajectories) {
     const local = trajectoryFindings(findings, trajectory.trajectoryId);
     if (local.length === 0) continue;
-    const lastFailure = Math.max(...local.flatMap((finding) => finding.stepIds));
-    const recovered = trajectory.steps.some(
-      (step) => step.stepId > lastFailure && step.source === "agent" && step.actions.every((action) => !action.errored),
-    );
-    if (!recovered) continue;
+    if (!recoveredAfterFailure(trajectory, findings)) continue;
     const firstFailure = Math.min(...local.flatMap((finding) => finding.stepIds));
+    const lastFailure = Math.max(...local.flatMap((finding) => finding.stepIds));
     const promptSteps = trajectory.steps.filter((step) => step.stepId < firstFailure);
     const rejectedSteps = trajectory.steps.filter((step) => step.stepId >= firstFailure && step.stepId <= lastFailure);
     const chosenSteps = trajectory.steps.filter((step) => step.stepId >= firstFailure);

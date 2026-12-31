@@ -39,6 +39,7 @@ describe("eval export", () => {
     expect(failure?.expected.checks.some((check) => check.kind === "file_equals" && check.path === "greeting.txt")).toBe(
       true,
     );
+    expect(failure?.expected.gradable).toBe(true);
     expect(failure?.quality).toBeGreaterThanOrEqual(0);
     expect(failure?.quality).toBeLessThanOrEqual(1);
   });
@@ -183,6 +184,14 @@ describe("Harbor materialization", () => {
     const app = join(work, "app");
     const logs = join(work, "logs");
     const env = { ...process.env, APP_ROOT: app, VERIFIER_LOG_DIR: logs };
+    const initialLogs = join(work, "initial-logs");
+    const initial = Bun.spawn(["bash", join(taskDir, "tests/test.sh")], {
+      cwd: work,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, APP_ROOT: join(work, "initial-app"), VERIFIER_LOG_DIR: initialLogs },
+    });
+    expect(await initial.exited).not.toBe(0);
     const solve = Bun.spawn(["bash", join(taskDir, "solution/solve.sh")], { cwd: work, stdout: "pipe", stderr: "pipe", env });
     expect(await solve.exited).toBe(0);
     const verify = Bun.spawn(["bash", join(taskDir, "tests/test.sh")], { cwd: work, stdout: "pipe", stderr: "pipe", env });
@@ -203,15 +212,122 @@ describe("Harbor materialization", () => {
   });
 
   test("task layout matches Harbor required files", async () => {
-    const session = parseClaudeCodeSession({
-      sessionPath: "sess.jsonl",
-      sessionText: await readFixture("claude-code", "sess-cc-1.jsonl"),
-    });
+    const session = await recoverSession();
     const evalCase = sessionsToEvalCases([session])[0]!;
     const task = evalCaseToHarborTask(evalCase);
     expect(task.files["instruction.md"]).toBeDefined();
     expect(task.files["task.toml"]).toContain("[verifier]");
     expect(task.files["tests/test.sh"]).toContain("reward.txt");
+  });
+
+  test("does not treat a text-only failure acknowledgment as recovery", async () => {
+    const session = parseClaudeCodeSession({
+      sessionPath: "sess.jsonl",
+      sessionText: await readFixture("claude-code", "sess-cc-1.jsonl"),
+    });
+    expect(sessionsToDpoPairs([session]).some((pair) => pair.id.includes("recovery"))).toBe(false);
+  });
+
+  test("keeps SFT examples that differ only in tool arguments", () => {
+    const left = makeSession({
+      sessionId: "sess-tools",
+      trajectories: [
+        {
+          trajectoryId: "left",
+          sessionId: "sess-tools",
+          harness: "claude-code",
+          status: "completed",
+          sourcePath: "memory",
+          steps: [
+            step(1, "user", "Write the file"),
+            step(2, "agent", "Writing the file.", [
+              action("w1", "Write", { path: "a.txt", content: "one\n" }, { canonicalType: "file_write" }),
+            ]),
+            step(3, "agent", "Verified.", [
+              action("t1", "Bash", { command: "bun test" }, { canonicalType: "shell_command" }),
+            ]),
+          ],
+        },
+        {
+          trajectoryId: "right",
+          sessionId: "sess-tools",
+          harness: "claude-code",
+          status: "completed",
+          sourcePath: "memory",
+          steps: [
+            step(1, "user", "Write the file"),
+            step(2, "agent", "Writing the file.", [
+              action("w1", "Write", { path: "a.txt", content: "two\n" }, { canonicalType: "file_write" }),
+            ]),
+            step(3, "agent", "Verified.", [
+              action("t1", "Bash", { command: "bun test" }, { canonicalType: "shell_command" }),
+            ]),
+          ],
+        },
+      ],
+    });
+    expect(sessionsToSftExamples([left])).toHaveLength(2);
+  });
+
+  test("rebases absolute writes against cwd and rejects parent-directory paths", () => {
+    const session = makeSession({
+      sessionId: "sess-path",
+      cwd: "/tmp/demo-app",
+      trajectories: [
+        {
+          trajectoryId: "traj-path",
+          sessionId: "sess-path",
+          harness: "claude-code",
+          cwd: "/tmp/demo-app",
+          status: "completed",
+          sourcePath: "memory",
+          steps: [
+            step(1, "user", "Create greeting.txt"),
+            step(2, "agent", "Writing.", [
+              action(
+                "w1",
+                "Write",
+                { path: "/tmp/demo-app/greeting.txt", content: "hello-tracekit\n" },
+                { canonicalType: "file_write", path: "/tmp/demo-app/greeting.txt" },
+              ),
+            ]),
+            step(3, "agent", "Verified.", [
+              action("t1", "Bash", { command: "bun test" }, { canonicalType: "shell_command" }),
+            ]),
+          ],
+        },
+      ],
+    });
+    const evalCase = sessionsToEvalCases([session])[0]!;
+    expect(evalCase.expected.checks.some((check) => check.path === "greeting.txt")).toBe(true);
+    const unsafe = makeSession({
+      sessionId: "sess-escape",
+      cwd: "/tmp/demo-app",
+      steps: [
+        step(1, "user", "Write outside"),
+        step(2, "agent", "Writing.", [
+          action("w1", "Write", { path: "../escape.txt", content: "nope\n" }, { canonicalType: "file_write" }),
+        ]),
+        step(3, "agent", "Verified.", [
+          action("t1", "Bash", { command: "bun test" }, { canonicalType: "shell_command" }),
+        ]),
+      ],
+    });
+    expect(sessionsToEvalCases([unsafe])[0]?.expected.checks.some((check) => check.path?.includes(".."))).toBe(false);
+  });
+
+  test("redacts dotenv tool output in default eval exports", () => {
+    const session = makeSession({
+      steps: [
+        step(1, "user", "Read config"),
+        step(2, "agent", "Reading.", [
+          action("r1", "Read", { path: ".env" }, { path: ".env", outputText: "HOST=db.internal\nTOKEN=super-secret-value\n" }),
+        ]),
+      ],
+    });
+    const redacted = redactJsonl(sessionsToEvalJsonl([session])).text;
+    expect(redacted).not.toContain("db.internal");
+    expect(redacted).not.toContain("super-secret-value");
   });
 });
 

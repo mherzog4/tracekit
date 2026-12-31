@@ -2,8 +2,8 @@ import { runDetectors } from "../detectors/index";
 import type { NormalizedSession, NormalizedTrajectory } from "../model/types";
 import { dedupExamples } from "./dedup";
 import { toJsonl } from "./evals";
-import { stepsToMessages } from "./messages";
-import { isFailingTrajectory, isSuccessfulTrajectory, scoreTrajectory } from "./quality";
+import { messageNearText, stepsToMessages } from "./messages";
+import { isFailingTrajectory, isSuccessfulTrajectory, recoveredAfterFailure, scoreTrajectory } from "./quality";
 import { SFT_SCHEMA_VERSION, type ExportProvenance, type SftExample } from "./types";
 
 
@@ -28,7 +28,7 @@ export function sessionsToSftExamples(sessions: NormalizedSession[]): SftExample
   }
   return dedupExamples(rows, {
     exactKey: (row) => row.messages,
-    nearText: (row) => row.messages.map((message) => `${message.role}:${message.content}`).join("\n"),
+    nearText: (row) => messageNearText(row.messages),
     quality: (row) => row.quality,
     id: (row) => row.id,
   });
@@ -46,16 +46,6 @@ function includeTrajectory(
   if (isSuccessfulTrajectory(trajectory, findings)) return true;
   if (!isFailingTrajectory(trajectory, findings)) return scoreTrajectory(session, trajectory, findings) >= 0.7;
   return recoveredAfterFailure(trajectory, findings);
-}
-
-function recoveredAfterFailure(
-  trajectory: NormalizedTrajectory,
-  findings: ReturnType<typeof runDetectors>,
-): boolean {
-  const local = findings.filter((finding) => finding.trajectoryId === trajectory.trajectoryId);
-  if (local.length === 0) return false;
-  const lastFailure = Math.max(...local.flatMap((finding) => finding.stepIds));
-  return trajectory.steps.some((step) => step.stepId > lastFailure && step.source === "agent" && !step.actions.some((action) => action.errored));
 }
 
 function provenanceFor(session: NormalizedSession, trajectory: NormalizedTrajectory): ExportProvenance {

@@ -124,3 +124,18 @@ export function isFailingTrajectory(trajectory: NormalizedTrajectory, findings: 
   if (trajectory.status === "cancelled" || trajectory.status === "failed") return true;
   return trajectoryFindings(findings, trajectory.trajectoryId).length > 0;
 }
+
+export function recoveredAfterFailure(trajectory: NormalizedTrajectory, findings: Finding[]): boolean {
+  const local = trajectoryFindings(findings, trajectory.trajectoryId);
+  if (local.length === 0) return false;
+  if (trajectory.status === "cancelled" || trajectory.status === "failed") return false;
+  const lastFailure = Math.max(...local.flatMap((finding) => finding.stepIds));
+  return trajectory.steps.some((step) => {
+    if (step.stepId <= lastFailure || step.source !== "agent") return false;
+    return step.actions.some(
+      (action) =>
+        !action.errored &&
+        (isEditAction(action) || Boolean(action.command && isVerificationCommand(action.command))),
+    );
+  });
+}

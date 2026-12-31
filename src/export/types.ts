@@ -21,6 +21,7 @@ export interface ExportMessage {
   tool_calls?: ExportToolCall[];
   tool_call_id?: string;
   name?: string;
+  arguments?: Record<string, unknown>;
 }
 
 export interface ExportProvenance {
@@ -80,6 +81,7 @@ export interface EvalCase {
   expected: {
     outcome: string;
     checks: EvalCheck[];
+    gradable: boolean;
   };
   messages: ExportMessage[];
   quality: number;

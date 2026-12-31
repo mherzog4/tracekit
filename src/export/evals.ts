@@ -1,10 +1,11 @@
 import { runDetectors } from "../detectors/index";
 import type { Finding, NormalizedSession, NormalizedTrajectory } from "../model/types";
-import { checksForFailure, expectedOutcome } from "./checks";
 import { dedupExamples } from "./dedup";
+import { checksForFailure, expectedOutcome, isGradable } from "./checks";
 import {
   collectHints,
   firstUserText,
+  messageNearText,
   prefixSteps,
   reconstructedFiles,
   rootTrajectory,
@@ -37,7 +38,7 @@ export function sessionsToEvalCases(sessions: NormalizedSession[]): EvalCase[] {
       checks: row.expected.checks,
     }),
     nearText: (row) =>
-      [row.instruction, row.failure?.detector ?? "", row.failure?.evidence ?? "", JSON.stringify(row.messages)].join("\n"),
+      [row.instruction, row.failure?.detector ?? "", row.failure?.evidence ?? "", messageNearText(row.messages)].join("\n"),
     quality: (row) => row.quality,
     id: (row) => row.id,
   });
@@ -61,7 +62,7 @@ function failureCase(
   const preceding = [...ancestorPrefix(session, trajectory), ...prefixSteps(trajectory, failureStepId)];
   const failureSteps = trajectory.steps.filter((step) => finding.stepIds.includes(step.stepId));
   const recovered = recoveredSibling(session, trajectory, findings);
-  const checks = checksForFailure(finding, trajectory, recovered);
+  const checks = checksForFailure(finding, trajectory, recovered, session.cwd ?? trajectory.cwd);
   const instruction = firstUserText(rootTrajectory(session) ?? trajectory);
   return {
     schema_version: EVAL_SCHEMA_VERSION,
@@ -94,6 +95,7 @@ function failureCase(
     expected: {
       outcome: expectedOutcome(finding, checks),
       checks,
+      gradable: isGradable(checks),
     },
     messages: stepsToMessages([...ancestorPrefix(session, trajectory), ...trajectory.steps]),
     quality: scoreTrajectory(session, recovered ?? trajectory, findings),
@@ -102,7 +104,7 @@ function failureCase(
 }
 
 function successCase(session: NormalizedSession, trajectory: NormalizedTrajectory, findings: Finding[]): EvalCase {
-  const files = reconstructedFiles([trajectory]);
+  const files = reconstructedFiles([trajectory], session.cwd ?? trajectory.cwd);
   const checks = [...files.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([path, text]) => ({
@@ -133,6 +135,7 @@ function successCase(session: NormalizedSession, trajectory: NormalizedTrajector
     expected: {
       outcome: expectedOutcome(undefined, checks),
       checks,
+      gradable: isGradable(checks),
     },
     messages: stepsToMessages(trajectory.steps),
     quality: scoreTrajectory(session, trajectory, findings),
@@ -153,11 +156,24 @@ function recoveredSibling(
   failed: NormalizedTrajectory,
   findings: Finding[],
 ): NormalizedTrajectory | undefined {
-  const siblings = session.trajectories.filter((trajectory) => trajectory.trajectoryId !== failed.trajectoryId);
-  return siblings.find((trajectory) => {
+  const related = session.trajectories.filter((trajectory) => isForkRecovery(failed, trajectory));
+  return related.find((trajectory) => {
     const local = findings.filter((finding) => finding.trajectoryId === trajectory.trajectoryId);
-    return local.length === 0 && reconstructedFiles([trajectory]).size > 0;
+    return local.length === 0 && reconstructedFiles([trajectory], session.cwd ?? trajectory.cwd).size > 0;
   });
+}
+
+function isForkRecovery(failed: NormalizedTrajectory, candidate: NormalizedTrajectory): boolean {
+  if (candidate.trajectoryId === failed.trajectoryId) return false;
+  if (candidate.parentReason === "subagent" || failed.parentReason === "subagent") return false;
+  if (failed.parentReason === "fork" && failed.parentTrajectoryId === candidate.trajectoryId) return true;
+  if (candidate.parentReason === "fork" && candidate.parentTrajectoryId === failed.trajectoryId) return true;
+  return (
+    failed.parentReason === "fork" &&
+    candidate.parentReason === "fork" &&
+    Boolean(failed.parentTrajectoryId) &&
+    failed.parentTrajectoryId === candidate.parentTrajectoryId
+  );
 }
 
 function provenanceFor(session: NormalizedSession, trajectory: NormalizedTrajectory): ExportProvenance {

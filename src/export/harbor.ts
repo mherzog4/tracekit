@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { mkdir, writeFile, chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { redactText } from "../redact/redact";
+import { workspaceRelPath } from "./messages";
 import type { EvalCase, HarborTaskFiles } from "./types";
 
 const GRADE_PY = `#!/usr/bin/env python3
@@ -20,6 +22,9 @@ def resolve(path: str) -> str:
     return os.path.join(root, path)
 
 failed = False
+if not checks:
+    sys.stderr.write("no gradable checks\\n")
+    sys.exit(1)
 for check in checks:
     kind = check.get("kind")
     path = check.get("path")
@@ -86,10 +91,20 @@ export async function writeHarborTasks(
 ): Promise<string[]> {
   const written: string[] = [];
   const redact = options.redact ?? true;
+  const seen = new Map<string, string>();
   for (const evalCase of cases) {
+    if (!evalCase.expected.gradable) continue;
     const task = evalCaseToHarborTask(evalCase);
+    const previous = seen.get(task.taskId);
+    if (previous && previous !== evalCase.id) {
+      throw new Error(`Harbor task id collision for ${evalCase.id} and ${previous}`);
+    }
+    seen.set(task.taskId, evalCase.id);
     const taskDir = join(outDir, task.taskId);
     for (const [relative, body] of Object.entries(task.files)) {
+      if (!isSafeRelativePath(relative)) {
+        throw new Error(`refusing unsafe Harbor path ${relative}`);
+      }
       const dest = join(taskDir, relative);
       await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
       const text = redact ? redactText(body).text : body;
@@ -102,12 +117,13 @@ export async function writeHarborTasks(
 }
 
 export function harborTaskId(caseId: string): string {
+  const digest = createHash("sha256").update(caseId).digest("hex").slice(0, 10);
   const slug = caseId
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
-  return slug.length > 0 ? slug : "tracekit-eval";
+    .slice(0, 60);
+  return `${slug.length > 0 ? slug : "tracekit-eval"}-${digest}`;
 }
 
 function instructionMarkdown(evalCase: EvalCase): string {
@@ -204,7 +220,7 @@ function solveScript(evalCase: EvalCase, workspace: Record<string, string>): str
       `python3 -c ${shellQuote(`from pathlib import Path; Path(${JSON.stringify(path)}).write_text(${JSON.stringify(text)})`)}`,
     );
   }
-  if (evalCase.expected.checks.some((check) => check.id === "verification_ran")) {
+  if (evalCase.expected.checks.some((check) => check.path === ".tracekit-verified")) {
     lines.push("touch .tracekit-verified");
   }
   lines.push("");
@@ -215,17 +231,23 @@ function workspaceFiles(evalCase: EvalCase): Record<string, string> {
   const files: Record<string, string> = {};
   for (const step of evalCase.context.preceding_steps) {
     for (const call of step.tool_calls ?? []) {
-      const path = typeof call.arguments.path === "string" ? call.arguments.path : undefined;
+      const rawPath = typeof call.arguments.path === "string" ? call.arguments.path : undefined;
+      const path = rawPath ? workspaceRelPath(rawPath, evalCase.cwd) : undefined;
       const content =
         typeof call.arguments.content === "string"
           ? call.arguments.content
           : typeof call.arguments.contents === "string"
             ? call.arguments.contents
             : undefined;
-      if (path && content !== undefined) files[path.replace(/^\/+/, "")] = content;
+      if (path && content !== undefined) files[path] = content;
     }
   }
   return files;
+}
+
+function isSafeRelativePath(path: string): boolean {
+  if (!path || path.startsWith("/") || path.includes("\\")) return false;
+  return path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 function shellQuote(value: string): string {

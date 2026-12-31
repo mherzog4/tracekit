@@ -50,9 +50,10 @@
     "expected": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "checks"],
+      "required": ["outcome", "checks", "gradable"],
       "properties": {
         "outcome": { "type": "string" },
+        "gradable": { "type": "boolean" },
         "checks": {
           "type": "array",
           "items": { "$ref": "#/$defs/check" }
@@ -90,7 +91,8 @@
           }
         },
         "tool_call_id": { "type": "string" },
-        "name": { "type": "string" }
+        "name": { "type": "string" },
+        "arguments": { "type": "object" }
       }
     },
     "failure": {

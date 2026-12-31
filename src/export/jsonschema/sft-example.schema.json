@@ -39,7 +39,8 @@
           }
         },
         "tool_call_id": { "type": "string" },
-        "name": { "type": "string" }
+        "name": { "type": "string" },
+        "arguments": { "type": "object" }
       }
     },
     "provenance": {
