@@ -224,7 +224,7 @@ function asIndex(value: unknown): StoreIndex | undefined {
   };
 }
 
-function resolveStoreFile(dir: string, file: string): string {
+export function resolveStoreFile(dir: string, file: string): string {
   if (isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
     throw new Error(`store index path escapes store directory: ${file}`);
   }

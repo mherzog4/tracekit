@@ -11,9 +11,10 @@ import { emptyDiscoveryError, invalidDataError } from "../cli/errors";
 import { DETECTOR_SET_VERSION, runDetectors } from "../detectors/index";
 import type { NormalizedSession, NormalizedTrajectory } from "../model/types";
 import {
+  filesFingerprintMatch,
   fingerprintSource,
   fingerprintsMatch,
-  statFingerprintMatch,
+  parseStoredFiles,
   type SourceFingerprint,
 } from "../store/fingerprint";
 import {
@@ -33,6 +34,7 @@ import {
   commitIndex,
   persistSession,
   readIndexedSession,
+  resolveStoreFile,
   withStoreLock,
   type StoreIndex,
 } from "../store/store";
@@ -80,7 +82,7 @@ interface PreparedSource {
 export async function runIngest(options: IngestOptions): Promise<IngestSummary> {
   const discovered = await discoverSessionsDetailed(options);
   const storeExists = await storePresent(options.out);
-  if (discovered.sessions.length === 0 && discovered.skipped.length === 0 && !storeExists) {
+  if (discovered.sessions.length === 0 && discovered.skipped.length === 0 && (!storeExists || options.replace)) {
     throw emptyDiscoveryError();
   }
 
@@ -127,6 +129,12 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     : combined.filter((session) => loadedIds.has(session.sessionId) || sessionWasRelinked(session, unchangedSessions));
 
   const persisted: StoreIndex["sessions"] = [];
+  const pendingIndex: Array<{
+    session: NormalizedSession;
+    findings: ReturnType<typeof runDetectors>;
+    entry: StoreIndex["sessions"][number];
+    sources: SourceFingerprint[];
+  }> = [];
   const diagnostics = new Map<string, NormalizedSession["diagnostics"]>();
   const fingerprintsByPath = new Map(
     prepared.filter((item) => item.fingerprint).map((item) => [item.discovered.path, item.fingerprint!]),
@@ -154,8 +162,7 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
             }
             const entry = await persistSession(options.out, merged, jsonl);
             const sources = sourcesForSession(merged, prepared, fingerprintsByPath);
-            await upsertIndexedSession(options.out, merged, findings, entry.file, sources);
-            return { ok: true as const, entry, session: merged };
+            return { ok: true as const, entry, session: merged, findings, sources };
           } catch (error) {
             return {
               ok: false as const,
@@ -181,6 +188,12 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     done += 1;
     if (result.ok) {
       persisted.push(result.entry);
+      pendingIndex.push({
+        session: result.session,
+        findings: result.findings,
+        entry: result.entry,
+        sources: result.sources,
+      });
       diagnostics.set(result.session.sessionId, result.session.diagnostics);
       options.onProgress?.(done, sessionsToPersist.length, result.session.sourcePath);
     } else {
@@ -194,6 +207,12 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
       { skipped },
     );
   }
+
+  await withStoreLock(options.out, async () => {
+    for (const item of pendingIndex) {
+      await upsertIndexedSession(options.out, item.session, item.findings, item.entry.file, item.sources);
+    }
+  });
 
   const unchangedEntries: StoreIndex["sessions"] = [];
   if (!options.replace && storeExists) {
@@ -213,6 +232,14 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
   }
 
   const indexEntries = [...persisted, ...unchangedEntries];
+  if (options.replace && persisted.length === 0) {
+    throw skipped.length > 0
+      ? invalidDataError(
+          `strict ingest failed: skipped ${skipped.length} session(s); first: ${skipped[0]?.message ?? "unknown"}`,
+          { skipped },
+        )
+      : emptyDiscoveryError();
+  }
   if (indexEntries.length > 0 || options.replace) {
     await commitIndex(options.out, indexEntries, { merge: !options.replace });
   } else if (!storeExists && discovered.sessions.length === 0) {
@@ -273,14 +300,15 @@ export async function runRebuildIndex(dir: string): Promise<{ ok: true; command:
 
 async function prepareSources(
   discovered: DiscoveredSession[],
-  storedByPath: Map<string, { size: number; mtimeMs: number; hash: string }>,
+  storedByPath: Map<string, { size: number; mtimeMs: number; hash: string; relatedJson: string }>,
   replace: boolean,
 ): Promise<PreparedSource[]> {
   const prepared: PreparedSource[] = [];
   for (const item of discovered) {
     const stored = storedByPath.get(item.path);
     const cheap = await fingerprintSource(item.path, item.relatedPaths, { hash: false });
-    if (!replace && stored && cheap && statFingerprintMatch(cheap, stored)) {
+    const storedFiles = stored ? parseStoredFiles(stored.relatedJson) : [];
+    if (!replace && stored && cheap && storedFiles.length > 0 && filesFingerprintMatch(cheap.files, storedFiles)) {
       prepared.push({ discovered: item, fingerprint: { ...cheap, hash: stored.hash }, unchanged: true });
       continue;
     }
@@ -304,24 +332,27 @@ function expandDirtySources(
     discoveredByHarness.set(item.discovered.harness, list);
   }
 
-  for (const harness of ["codex-cli", "pi"] as const) {
-    const group = discoveredByHarness.get(harness) ?? [];
-    if (group.some((item) => dirty.has(item.discovered.path))) {
-      const dirtySessionIds = new Set<string>();
-      for (const item of group) {
-        if (!dirty.has(item.discovered.path)) continue;
-        const stored = storedByPath.get(item.discovered.path);
-        if (stored) dirtySessionIds.add(stored.sessionId);
+  const piGroup = discoveredByHarness.get("pi") ?? [];
+  if (piGroup.some((item) => dirty.has(item.discovered.path))) {
+    for (const item of piGroup) dirty.add(item.discovered.path);
+  }
+
+  const codexGroup = discoveredByHarness.get("codex-cli") ?? [];
+  if (codexGroup.some((item) => dirty.has(item.discovered.path))) {
+    const dirtySessionIds = new Set<string>();
+    for (const item of codexGroup) {
+      if (!dirty.has(item.discovered.path)) continue;
+      const stored = storedByPath.get(item.discovered.path);
+      if (stored) dirtySessionIds.add(stored.sessionId);
+    }
+    for (const item of codexGroup) {
+      const stored = storedByPath.get(item.discovered.path);
+      if (!stored || dirtySessionIds.has(stored.sessionId) || dirty.has(item.discovered.path)) {
+        dirty.add(item.discovered.path);
       }
-      for (const item of group) {
-        const stored = storedByPath.get(item.discovered.path);
-        if (!stored || dirtySessionIds.has(stored.sessionId) || dirty.has(item.discovered.path)) {
-          dirty.add(item.discovered.path);
-        }
-      }
-      if (group.some((item) => !storedByPath.has(item.discovered.path))) {
-        for (const item of group) dirty.add(item.discovered.path);
-      }
+    }
+    if (codexGroup.some((item) => !storedByPath.has(item.discovered.path))) {
+      for (const item of codexGroup) dirty.add(item.discovered.path);
     }
   }
   return dirty;
@@ -406,9 +437,9 @@ async function mergeStoredTrajectories(outDir: string, incoming: NormalizedSessi
 }
 
 async function pruneDeleted(dir: string, deleted: DeletedSession[]): Promise<number> {
+  const cached = await readCachedSessions(dir);
   return withStoreLock(dir, async () => {
     const ids = deleted.map((item) => item.session_id);
-    const cached = await readCachedSessions(dir);
     await deleteIndexedSessions(dir, ids);
     const remaining = cached.filter((item) => !ids.includes(item.session.sessionId));
     await commitIndex(
@@ -423,7 +454,7 @@ async function pruneDeleted(dir: string, deleted: DeletedSession[]): Promise<num
     );
     for (const item of cached) {
       if (!ids.includes(item.session.sessionId) || !item.storeFile) continue;
-      await unlink(join(dir, item.storeFile)).catch(() => undefined);
+      await unlink(resolveStoreFile(dir, item.storeFile)).catch(() => undefined);
     }
     return ids.length;
   });

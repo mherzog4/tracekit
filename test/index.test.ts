@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,7 +41,7 @@ describe("sqlite index", () => {
     const db = await openSqlite(join(store, "index.sqlite"), { readonly: true });
     try {
       const version = db.prepare("PRAGMA user_version").get();
-      expect(Number(Object.values(version ?? { user_version: 0 })[0])).toBe(1);
+      expect(Number(Object.values(version ?? { user_version: 0 })[0])).toBe(2);
       const detector = db.prepare("SELECT value FROM meta WHERE key = ?").get("detector_version");
       expect(detector?.["value"]).toBe(DETECTOR_SET_VERSION);
       const docs = db.prepare("SELECT kind FROM search_fts").all();
@@ -261,5 +261,134 @@ describe("sqlite index", () => {
     const hits = await searchIndex(store, "pi");
     expect(Array.isArray(hits)).toBe(true);
     expect(pathToFileURL(store).href.startsWith("file:")).toBe(true);
+  });
+
+  test("replace with empty discovery does not clear an existing store", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-replace-empty-"));
+    const store = join(work, "store");
+    await runIngest({ paths: [join(FIXTURES, "pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl")], out: store });
+    const empty = join(work, "empty");
+    await mkdir(empty, { recursive: true });
+    await expect(runIngest({ paths: [empty], out: store, replace: true })).rejects.toThrow(/no sessions discovered/);
+    expect((await readStore(store)).map((session) => session.sessionId)).toEqual(["pi-sess-1"]);
+  });
+
+  test("duplicate finding ids do not block ingest", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-dup-findings-"));
+    const sessionPath = join(work, "sess-dup.jsonl");
+    await writeFile(
+      sessionPath,
+      [
+        '{"parentUuid":null,"uuid":"u-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-dup","cwd":"/tmp/demo-app","message":{"role":"user","content":"read missing files"}}',
+        '{"parentUuid":"u-1","uuid":"a-1","type":"assistant","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-dup","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"path":"missing.ts"}},{"type":"tool_use","id":"toolu_2","name":"Read","input":{"path":"missing.ts"}}]}}',
+        '{"parentUuid":"a-1","uuid":"u-2","type":"user","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-dup","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ENOENT: no such file or directory","is_error":true},{"type":"tool_result","tool_use_id":"toolu_2","content":"ENOENT: no such file or directory","is_error":true}]}}',
+      ].join("\n") + "\n",
+    );
+    const store = join(work, "store");
+    const summary = await runIngest({ paths: [sessionPath], out: store });
+    expect(summary.session_count).toBe(1);
+    expect(summary.skipped_count).toBe(0);
+    const report = await runCli(["report", "--in", store, "--format", "json", "--no-redact"], work);
+    expect(JSON.parse(report.stdout).finding_count).toBeGreaterThan(1);
+  });
+
+  test("strict ingest does not publish sqlite rows when the batch fails", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-strict-sqlite-"));
+    const sessions = join(work, "sessions");
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, "keep.jsonl"), await readFixture("pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl"));
+    const store = join(work, "store");
+    await runIngest({ paths: [sessions], out: store });
+    await writeFile(join(sessions, "new.jsonl"), await readFixture("pi", "2026-10-30T12-10-00-000Z_pi-v2.jsonl"));
+    await writeFile(join(sessions, "bad.jsonl"), "{not-json\n");
+    await expect(runIngest({ paths: [sessions], out: store, strict: true })).rejects.toThrow(/strict ingest failed/);
+    const report = await runCli(["report", "--in", store, "--format", "json"], work);
+    expect(JSON.parse(report.stdout).session_count).toBe(1);
+  });
+
+  test("same-size edits to an older Claude subagent are detected", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-subagent-mtime-"));
+    const project = join(work, "project");
+    await mkdir(join(project, "sess-cc-1", "subagents"), { recursive: true });
+    const parent = join(project, "sess-cc-1.jsonl");
+    const subagent = join(project, "sess-cc-1", "subagents", "agent-ag-1.jsonl");
+    await writeFile(parent, await readFixture("claude-code", "sess-cc-1.jsonl"));
+    const original = await readFixture("claude-code", "sess-cc-1", "subagents", "agent-ag-1.jsonl");
+    await writeFile(subagent, original);
+    await writeFile(
+      join(project, "sess-cc-1", "subagents", "agent-ag-1.meta.json"),
+      await readFixture("claude-code", "sess-cc-1", "subagents", "agent-ag-1.meta.json"),
+    );
+    const store = join(work, "store");
+    await runIngest({ paths: [project], out: store });
+    const edited = original.replace("Found tests/test_auth.py", "Found tests/test_auth.py");
+    const sameSize = original.replace("Found tests/test_auth.py", "Found tests/test_auth.pz");
+    expect(sameSize.length).toBe(original.length);
+    await writeFile(subagent, sameSize);
+    const older = new Date("2026-10-30T10:00:00Z");
+    const newer = new Date("2026-10-30T11:00:00Z");
+    await utimes(subagent, older, older);
+    await utimes(parent, newer, newer);
+    const second = await runIngest({ paths: [project], out: store });
+    expect(second.updated_count).toBe(1);
+    const search = await runCli(["search", "test_auth.pz", "--in", store, "--no-redact"], work);
+    expect(JSON.parse(search.stdout).hit_count).toBeGreaterThan(0);
+    expect(edited.length).toBe(original.length);
+  });
+
+  test("updating a Pi parent keeps the fork child link", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-pi-relink-"));
+    const sessions = join(work, "sessions");
+    await mkdir(sessions, { recursive: true });
+    const parent = join(sessions, "2026-10-30T12-30-00-000Z_pi-parent.jsonl");
+    await writeFile(parent, await readFixture("pi", "2026-10-30T12-30-00-000Z_pi-parent.jsonl"));
+    await writeFile(
+      join(sessions, "2026-10-30T12-31-00-000Z_pi-forkfile.jsonl"),
+      await readFixture("pi", "2026-10-30T12-31-00-000Z_pi-forkfile.jsonl"),
+    );
+    const store = join(work, "store");
+    await runIngest({ paths: [sessions], out: store });
+    await writeFile(
+      parent,
+      `${await readFile(parent, "utf8")}{"type":"message","id":"p3","parentId":"p2","timestamp":"2026-10-30T12:30:03.000Z","message":{"role":"user","content":"Continue"}}\n`,
+    );
+    await runIngest({ paths: [sessions], out: store });
+    const stored = await readStore(store);
+    const parentSession = stored.find((session) => session.sessionId === "pi-parent");
+    expect(parentSession?.trajectories[0]?.childTrajectoryIds ?? []).toContain("pi-forkfile");
+  });
+
+  test("search redacts secrets even when the query matches inside the secret", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-search-secret-"));
+    const store = join(work, "store");
+    await runCli(["ingest", "--path", join(FIXTURES, "claude-code", "sess-cc-1.jsonl"), "--out", store], work);
+    const search = await runCli(["search", "abcdefghijklmnopqrstuvwxyz", "--in", store], work);
+    expect(search.code).toBe(0);
+    expect(search.stdout).not.toContain(["sk", "abcdefghijklmnopqrstuvwxyz"].join("-"));
+    const payload = JSON.parse(search.stdout) as { hits: Array<{ snippet: string }> };
+    expect(payload.hits.every((hit) => !hit.snippet.includes("abcdefghijklmnopqrstuvwxyz"))).toBe(true);
+    expect(payload.hits.some((hit) => hit.snippet.includes("[REDACTED_API_KEY]"))).toBe(true);
+  });
+
+  test("prune refuses store paths that escape the store directory", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-prune-escape-"));
+    const sessions = join(work, "sessions");
+    await mkdir(sessions, { recursive: true });
+    const gone = join(sessions, "gone.jsonl");
+    await writeFile(gone, await readFixture("pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl"));
+    const store = join(work, "store");
+    await runIngest({ paths: [sessions], out: store });
+    const outside = join(work, "outside.txt");
+    await writeFile(outside, "keep-me");
+    const { openSqlite } = await import("../src/store/sqlite");
+    const db = await openSqlite(join(store, "index.sqlite"));
+    try {
+      db.prepare("UPDATE sessions SET store_file = ?").run("../outside.txt");
+    } finally {
+      db.close();
+    }
+    await rm(gone);
+    await expect(runIngest({ paths: [sessions], out: store, prune: true })).rejects.toThrow(/escapes store directory/);
+    expect(await readFile(outside, "utf8")).toBe("keep-me");
   });
 });

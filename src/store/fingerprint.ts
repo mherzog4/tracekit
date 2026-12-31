@@ -58,17 +58,37 @@ export async function fingerprintSource(
   };
 }
 
-export function statFingerprintMatch(
-  current: { size: number; mtimeMs: number },
-  stored: { size: number; mtimeMs: number },
+export function filesFingerprintMatch(
+  current: Array<{ path: string; size: number; mtimeMs: number }>,
+  stored: Array<{ path: string; size: number; mtimeMs: number }>,
 ): boolean {
-  return current.size === stored.size && current.mtimeMs === stored.mtimeMs;
+  if (current.length !== stored.length) return false;
+  const storedByPath = new Map(stored.map((file) => [file.path, file]));
+  for (const file of current) {
+    const previous = storedByPath.get(file.path);
+    if (!previous || previous.size !== file.size || previous.mtimeMs !== file.mtimeMs) return false;
+  }
+  return true;
+}
+
+export function parseStoredFiles(relatedJson: string): Array<{ path: string; size: number; mtimeMs: number }> {
+  try {
+    const parsed = JSON.parse(relatedJson) as unknown;
+    if (Array.isArray(parsed)) return [];
+    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { files?: unknown }).files)) {
+      return ((parsed as { files: Array<{ path: string; size: number; mtimeMs: number }> }).files ?? []).filter(
+        (file) => typeof file.path === "string" && typeof file.size === "number" && typeof file.mtimeMs === "number",
+      );
+    }
+  } catch {
+    return [];
+  }
+  return [];
 }
 
 export function fingerprintsMatch(
   current: SourceFingerprint,
-  stored: { size: number; mtimeMs: number; hash: string },
+  stored: { hash: string },
 ): boolean {
-  if (statFingerprintMatch(current, stored)) return true;
   return current.hash.length > 0 && current.hash === stored.hash;
 }

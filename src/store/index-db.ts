@@ -7,9 +7,9 @@ import type { Finding, NormalizedSession } from "../model/types";
 import { fingerprintFile, type SourceFingerprint } from "./fingerprint";
 import { searchDocsForSession, ftsQuery, type SearchDocKind } from "./search-docs";
 import { openSqlite, type SqliteDatabase } from "./sqlite";
-import { readStore, type StoreIndex } from "./store";
+import { readStore, withStoreLock, type StoreIndex } from "./store";
 
-export const INDEX_SCHEMA_VERSION = 1;
+export const INDEX_SCHEMA_VERSION = 2;
 export const INDEX_DB_NAME = "index.sqlite";
 
 export interface IndexedSource {
@@ -73,33 +73,43 @@ export async function ensureIndex(dir: string): Promise<void> {
   await privatizeIndexFiles(dir);
 }
 
-export async function rebuildIndex(dir: string): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700).catch(() => undefined);
-  const sessions = await readStore(dir);
-  const index = await readStoreIndex(dir);
-  const byId = new Map(index.sessions.map((entry) => [entry.session_id, entry]));
-  const dbPath = indexDbPath(dir);
-  await unlinkIfExists(dbPath);
-  await unlinkIfExists(`${dbPath}-wal`);
-  await unlinkIfExists(`${dbPath}-shm`);
-  const db = await openSqlite(dbPath);
-  try {
-    initSchema(db);
-    db.transaction(() => {
-      for (const session of sessions) {
-        const entry = byId.get(session.sessionId);
-        const findings = runDetectors(session);
-        upsertSessionRow(db, session, findings, entry?.file ?? "");
-        replaceSearchDocs(db, session, findings);
-      }
-      setMeta(db, "schema_version", String(INDEX_SCHEMA_VERSION));
-      setMeta(db, "detector_version", DETECTOR_SET_VERSION);
-    });
-  } finally {
-    db.close();
-  }
-  await privatizeIndexFiles(dir);
+export async function rebuildIndex(dir: string, options: { locked?: boolean } = {}): Promise<void> {
+  const rebuild = async () => {
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await chmod(dir, 0o700).catch(() => undefined);
+    const sessions = await readStore(dir);
+    const index = await readStoreIndex(dir);
+    const byId = new Map(index.sessions.map((entry) => [entry.session_id, entry]));
+    const dbPath = indexDbPath(dir);
+    const tmpPath = `${dbPath}.rebuild`;
+    await unlinkIfExists(tmpPath);
+    await unlinkIfExists(`${tmpPath}-wal`);
+    await unlinkIfExists(`${tmpPath}-shm`);
+    const db = await openSqlite(tmpPath);
+    try {
+      initSchema(db);
+      db.transaction(() => {
+        for (const session of sessions) {
+          const entry = byId.get(session.sessionId);
+          const findings = runDetectors(session);
+          upsertSessionRow(db, session, findings, entry?.file ?? "");
+          replaceSearchDocs(db, session, findings);
+        }
+        setMeta(db, "schema_version", String(INDEX_SCHEMA_VERSION));
+        setMeta(db, "detector_version", DETECTOR_SET_VERSION);
+      });
+    } finally {
+      db.close();
+    }
+    await unlinkIfExists(dbPath);
+    await unlinkIfExists(`${dbPath}-wal`);
+    await unlinkIfExists(`${dbPath}-shm`);
+    const { rename } = await import("node:fs/promises");
+    await rename(tmpPath, dbPath);
+    await privatizeIndexFiles(dir);
+  };
+  if (options.locked) await rebuild();
+  else await withStoreLock(dir, rebuild);
 }
 
 export async function refreshDetectorFindings(dir: string): Promise<number> {
@@ -224,7 +234,10 @@ export async function upsertIndexedSession(
           source.size,
           source.mtimeMs,
           source.hash,
-          JSON.stringify(source.relatedPaths),
+          JSON.stringify({
+            relatedPaths: source.relatedPaths,
+            files: source.files.map((file) => ({ path: file.path, size: file.size, mtimeMs: file.mtimeMs })),
+          }),
         );
       }
       setMeta(db, "schema_version", String(INDEX_SCHEMA_VERSION));
@@ -320,7 +333,7 @@ export async function searchIndex(
       ? db
           .prepare(
             `SELECT session_id, trajectory_id, kind, step_id, harness,
-                    snippet(search_fts, 5, '[', ']', '…', 16) AS snippet
+                    snippet(search_fts, 5, '', '', '…', 16) AS snippet
              FROM search_fts
              WHERE search_fts MATCH ? AND kind = ?
              LIMIT ?`,
@@ -329,7 +342,7 @@ export async function searchIndex(
       : db
           .prepare(
             `SELECT session_id, trajectory_id, kind, step_id, harness,
-                    snippet(search_fts, 5, '[', ']', '…', 16) AS snippet
+                    snippet(search_fts, 5, '', '', '…', 16) AS snippet
              FROM search_fts
              WHERE search_fts MATCH ?
              LIMIT ?`,
@@ -403,7 +416,8 @@ function initSchema(db: SqliteDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS sources_session_id ON sources(session_id);
     CREATE TABLE IF NOT EXISTS findings (
-      id TEXT PRIMARY KEY,
+      finding_row INTEGER PRIMARY KEY,
+      id TEXT NOT NULL,
       session_id TEXT NOT NULL,
       detector TEXT NOT NULL,
       severity TEXT NOT NULL,
