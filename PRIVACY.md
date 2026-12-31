@@ -1,0 +1,46 @@
+# Privacy
+
+TraceKit inspects local coding-agent sessions. Those sessions often contain source code, prompts, file paths, credentials, and personal data.
+
+## Local store
+
+`tracekit ingest` writes the original, unredacted sessions to `.tracekit/` (or the directory passed to `--out`). Files are created with private permissions (`0700` directories, `0600` files), but the store still contains raw trajectory text.
+
+The local store is a working cache, not a sanitized export. Do not share `.tracekit/` or commit it.
+
+Delete the store when you no longer need it:
+
+```bash
+rm -rf .tracekit
+```
+
+If you ingested to another directory, delete that directory instead.
+
+## Exports and reports
+
+`tracekit export` and `tracekit report` redact by default. Pass `--no-redact` only when you need the raw text and will handle it yourself.
+
+Redaction currently covers:
+
+- Provider tokens and keys, including JWTs, AWS (`AKIA` / `ASIA`), GitHub, Google, Hugging Face, npm, Stripe, OpenAI, and Slack
+- Private keys, including truncated PEM blocks
+- Connection-URL credentials, bearer/basic auth, and cookie headers
+- Assignment-style secrets and every value read from or written to `.env` files
+- Email addresses, phone numbers, US SSNs, and payment card numbers
+- Home-directory paths on Linux, macOS, Windows, and WSL, including `file://` URLs, URL-encoded paths, usernames with spaces, and Claude Code / pi encoded project directories
+
+Harmless placeholders are left intact, including emails at `example.com`, `example.org`, `example.net`, `example.edu`, `localhost`, `invalid`, and `test`.
+
+Relative paths such as `src/app.ts` are preserved so reports stay useful for diagnosis.
+
+## Check an export before sharing
+
+```bash
+tracekit export --in trajectories.atif.jsonl --check-redaction
+```
+
+The check is read-only. It prints rule, line, and field path only. It never prints the matched value. A non-zero exit means residual sensitive data is still present.
+
+## Limits
+
+Automatic redaction does not guarantee removal of every secret. Novel token formats, secrets split across fields, screenshots, binary payloads, and values that do not match a documented rule can remain. Review exports before sharing them as evals or training data.

@@ -1,6 +1,7 @@
 import { Command, Options } from "@effect/cli";
 import { FileSystem } from "@effect/platform";
 import { Console, Effect, Option } from "effect";
+import { readFile, stat } from "node:fs/promises";
 import { loadDiscoveredSessions } from "../adapters/load";
 import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../atif/document";
 import { sessionsFromAtifJsonl } from "../atif/from-atif";
@@ -8,7 +9,7 @@ import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
 import { sessionsToEvalJsonl } from "../export/evals";
 import type { HarnessName, NormalizedSession } from "../model/types";
-import { redactJsonl } from "../redact/redact";
+import { redactJsonl, redactValue, scanJsonl, summarizeHits } from "../redact/redact";
 import { buildReport, renderMarkdown } from "../report/report";
 import { readStore, uniqueSessions, writeStore } from "../store/store";
 
@@ -75,11 +76,12 @@ export const reportCommand = Command.make(
   {
     in: inOption,
     format: Options.choice("format", ["md", "json"] as const).pipe(Options.withDefault("json" as const)),
+    noRedact: Options.boolean("no-redact").pipe(Options.withDefault(false)),
   },
-  ({ in: input, format }) =>
+  ({ in: input, format, noRedact }) =>
     Effect.gen(function* () {
       const sessions = yield* loadSessions(input);
-      const report = buildReport(sessions);
+      const report = noRedact ? buildReport(sessions) : redactValue(buildReport(sessions));
       if (format === "md") {
         yield* Console.log(renderMarkdown(report));
       } else {
@@ -92,17 +94,31 @@ export const exportCommand = Command.make(
   "export",
   {
     in: inOption,
-    format: Options.choice("format", ["atif", "evals"] as const),
+    format: Options.choice("format", ["atif", "evals"] as const).pipe(Options.optional),
     out: Options.text("out").pipe(Options.optional),
     noRedact: Options.boolean("no-redact").pipe(Options.withDefault(false)),
+    checkRedaction: Options.boolean("check-redaction").pipe(Options.withDefault(false)),
   },
-  ({ in: input, format, out, noRedact }) =>
+  ({ in: input, format, out, noRedact, checkRedaction }) =>
     Effect.gen(function* () {
+      if (checkRedaction) {
+        const result = yield* checkExistingExport(input);
+        yield* Console.log(JSON.stringify(result, null, 2));
+        if (!result.ok) {
+          yield* Effect.sync(() => {
+            process.exitCode = 1;
+          });
+        }
+        return;
+      }
+      if (Option.isNone(format)) {
+        return yield* Effect.fail(new Error("export requires --format atif|evals"));
+      }
       const fs = yield* FileSystem.FileSystem;
       const sessions = yield* loadSessions(input);
       const shouldRedact = !noRedact;
       let body = "";
-      if (format === "atif") {
+      if (format.value === "atif") {
         body = sessionsToAtifJsonl(
           sessions.map((session) => ({ session, findings: runDetectors(session) })),
         );
@@ -115,10 +131,9 @@ export const exportCommand = Command.make(
       } else {
         body = sessionsToEvalJsonl(sessions);
       }
-      if (shouldRedact) {
-        body = redactJsonl(body).text;
-      }
-      if (format === "atif") {
+      const redaction = shouldRedact ? redactJsonl(body) : { text: body, hits: [] };
+      body = redaction.text;
+      if (format.value === "atif") {
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
           return yield* Effect.fail(
@@ -132,10 +147,11 @@ export const exportCommand = Command.make(
           JSON.stringify({
             ok: true,
             command: "export",
-            format,
+            format: format.value,
             out: out.value,
             redacted: shouldRedact,
             session_count: sessions.length,
+            redaction: summarizeHits(redaction.hits),
           }),
         );
       } else {
@@ -152,13 +168,35 @@ function loadSessions(input: string) {
   return Effect.tryPromise({
     try: async () => {
       if (input.endsWith(".atif.jsonl") || input.endsWith(".jsonl")) {
-        const { readFile } = await import("node:fs/promises");
         const text = await readFile(input, "utf8");
         return sessionsFromAtifJsonl(text, input);
       }
       return readStore(input);
     },
     catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
+  });
+}
+
+function checkExistingExport(input: string) {
+  return Effect.tryPromise({
+    try: async () => {
+      const info = await stat(input).catch(() => undefined);
+      if (!info) throw new Error(`export file not found: ${input}`);
+      if (info.isDirectory()) {
+        throw new Error("--check-redaction requires an ATIF export file, not a store directory");
+      }
+      const text = await readFile(input, "utf8");
+      const findings = scanJsonl(text);
+      return {
+        ok: findings.length === 0,
+        command: "export" as const,
+        check_redaction: true,
+        in: input,
+        finding_count: findings.length,
+        findings,
+      };
+    },
+    catch: (error) => new Error(`redaction check failed: ${String(error)}`),
   });
 }
 

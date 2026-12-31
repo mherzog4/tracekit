@@ -14,7 +14,7 @@ bun test
 # ingest whatever local sessions are on this machine
 bun src/cli.ts ingest --out .tracekit
 
-# clustered failure report
+# clustered failure report (redacted by default)
 bun src/cli.ts report --in .tracekit --format json
 bun src/cli.ts report --in .tracekit --format md
 
@@ -24,9 +24,12 @@ bun run benchmark:detectors
 # redacted exports (redaction is on by default)
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
 bun src/cli.ts export --in .tracekit --format evals --out evals.jsonl
+
+# verify a shareable export without writing a new file
+bun src/cli.ts export --in trajectories.atif.jsonl --check-redaction
 ```
 
-Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to export raw text.
+Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to print or export raw text.
 
 The npm CLI bundle is Node 22+ compatible:
 
@@ -53,6 +56,10 @@ native sessions  →  harness adapters  →  normalized trajectories
                                          ↓
                           redactor  →  ATIF / eval JSONL export
 ```
+
+## Privacy
+
+Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist.
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, and pi into a plain TypeScript session model.
