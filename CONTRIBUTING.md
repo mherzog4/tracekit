@@ -1,6 +1,6 @@
 # Contributing to TraceKit
 
-TraceKit is a cross-harness coding-agent debugger. It normalizes Claude Code, Codex CLI, and pi sessions to ATIF v2.0, clusters deterministic failure modes, and exports redacted trajectories.
+TraceKit is a cross-harness coding-agent debugger. It normalizes Claude Code, Codex CLI, pi, and opencode sessions to ATIF v2.0, clusters deterministic failure modes, and exports redacted trajectories.
 
 This guide covers local setup, adding a pure TypeScript detector without learning Effect, adding a harness adapter, and anonymizing fixtures.
 
@@ -225,13 +225,12 @@ bun run typecheck
 
 Adapters turn a native session file into a `NormalizedSession`. Keep parsing in plain TypeScript. Discovery and file I/O stay in `src/adapters/`.
 
-1. Extend `HarnessName` in `src/model/types.ts`.
-2. Add `src/adapters/<harness>.ts` that exports `parse<Harness>Session(...)` and returns a `NormalizedSession` with contiguous `stepId`s starting at 1, populated `canonicalType` / `command` / `path` via `fillAction` from `src/adapters/canonical-fill.ts`, and parent/child trajectory links when the harness records them.
+1. Register the harness in `src/adapters/registry.ts` (`HARNESS_NAMES`) and extend `HarnessName` in `src/model/types.ts`. CLI `--harness` choices, default discovery, and ATIF harness inference read the registry.
+2. Add `src/adapters/<harness>.ts` that exports a parser returning a `NormalizedSession` with contiguous `stepId`s starting at 1, populated `canonicalType` / `command` / `path` via `fillAction` from `src/adapters/canonical-fill.ts`, and parent/child trajectory links when the harness records them.
 3. Teach `discoverSessions` in `src/adapters/discover.ts` the default location, env override, filename pattern, and content sniff.
 4. Dispatch the new harness from `loadOne` in `src/adapters/load.ts`.
-5. Add the CLI `--harness` choice in `src/cli/commands.ts`.
-6. Add anonymized fixtures under `test/fixtures/<harness>/` and adapter tests in `test/adapters.test.ts`. Round-trip the parsed session through ATIF with `sessionToAtifJsonl` and `validateAtifJsonl`.
-7. Update the discovery table in `README.md`.
+5. Add anonymized fixtures under `test/fixtures/<harness>/` and adapter tests in `test/adapters.test.ts`. Round-trip the parsed session through ATIF with `sessionToAtifJsonl` and `validateAtifJsonl`.
+6. Update the discovery table in `README.md`.
 
 Adapter checklist:
 
@@ -242,7 +241,7 @@ Adapter checklist:
 
 ## Anonymize fixtures
 
-**Do not commit real session data.** That includes raw Claude Code, Codex CLI, pi, or other harness logs from a personal machine, customer environment, or production agent.
+**Do not commit real session data.** That includes raw Claude Code, Codex CLI, pi, opencode, or other harness logs from a personal machine, customer environment, or production agent.
 
 Committed fixtures under `test/fixtures/` and `benchmarks/detectors/` must be synthetic or fully anonymized.
 

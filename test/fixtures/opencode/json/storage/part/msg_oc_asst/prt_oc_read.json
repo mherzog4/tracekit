@@ -1,0 +1,14 @@
+{
+  "id": "prt_oc_read",
+  "sessionID": "ses_oc_json",
+  "messageID": "msg_oc_asst",
+  "type": "tool",
+  "callID": "call_oc_read",
+  "tool": "read",
+  "state": {
+    "status": "error",
+    "input": { "filePath": "missing.py" },
+    "error": "ENOENT: no such file or directory",
+    "time": { "start": 1793354403000, "end": 1793354403500 }
+  }
+}

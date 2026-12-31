@@ -17,11 +17,20 @@ export interface SourceFingerprint {
   files: FileFingerprint[];
 }
 
+/** SQLite-backed sessions use `dbPath#sessionId` so each session has a unique store key. */
+export function resolveFingerprintPath(path: string): string {
+  const hash = path.indexOf("#");
+  if (hash <= 0) return path;
+  return path.slice(0, hash);
+}
+
 export async function fingerprintFile(path: string, options: { hash?: boolean } = {}): Promise<FileFingerprint | undefined> {
-  const info = await stat(path).catch(() => undefined);
+  const direct = await stat(path).catch(() => undefined);
+  const resolved = direct?.isFile() ? path : resolveFingerprintPath(path);
+  const info = resolved === path ? direct : await stat(resolved).catch(() => undefined);
   if (!info || !info.isFile()) return undefined;
   const hash =
-    options.hash === false ? "" : createHash("sha256").update(await readFile(path)).digest("hex");
+    options.hash === false ? "" : createHash("sha256").update(await readFile(resolved)).digest("hex");
   return {
     path,
     size: info.size,

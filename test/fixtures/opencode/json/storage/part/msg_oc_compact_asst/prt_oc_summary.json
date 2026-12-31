@@ -1,0 +1,7 @@
+{
+  "id": "prt_oc_summary",
+  "sessionID": "ses_oc_json",
+  "messageID": "msg_oc_compact_asst",
+  "type": "text",
+  "text": "Compacted context: auth test still failing."
+}

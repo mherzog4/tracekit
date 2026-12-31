@@ -1,0 +1,8 @@
+{
+  "id": "msg_oc_child_user",
+  "sessionID": "ses_oc_child",
+  "role": "user",
+  "time": { "created": 1793354411000 },
+  "agent": "general",
+  "model": { "providerID": "anthropic", "modelID": "claude-sonnet-4-5" }
+}

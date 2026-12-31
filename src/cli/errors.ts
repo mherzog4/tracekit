@@ -65,7 +65,7 @@ export function missingStoreError(path: string): TracekitError {
 export function emptyDiscoveryError(): TracekitError {
   return new TracekitError(
     "empty_discovery",
-    "no sessions discovered. Check --path/--harness, or confirm Claude Code, Codex CLI, or pi sessions exist in the default locations.",
+    "no sessions discovered. Check --path/--harness, or confirm Claude Code, Codex CLI, pi, or opencode sessions exist in the default locations.",
     EXIT.missingInput,
   );
 }
