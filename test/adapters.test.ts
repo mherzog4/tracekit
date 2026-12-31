@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseClaudeCodeSession } from "../src/adapters/claude-code";
 import { joinCodexSessions, parseCodexSession } from "../src/adapters/codex-cli";
+import { discoverSessions } from "../src/adapters/discover";
+import { loadOpencodeSession } from "../src/adapters/opencode";
+import { HARNESS_NAMES } from "../src/adapters/registry";
 import { linkPiParentSessions, parsePiSession } from "../src/adapters/pi";
+import { writeOpencodeV1Db, writeOpencodeV2Db } from "./opencode-db";
 import { sessionToAtifJsonl } from "../src/atif/document";
 import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
 import { validateAtifJsonl } from "../src/atif/validator";
@@ -413,5 +419,79 @@ describe("pi adapter", () => {
     const fork = session.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#t5"));
     const toolStep = session.trajectories[0]!.steps.find((step) => step.actions.some((action) => action.actionId === "call_t"));
     expect(fork?.parentStepId).toBe(toolStep?.stepId);
+  });
+});
+
+describe("opencode adapter", () => {
+  test("registers opencode on the shared harness list", () => {
+    expect(HARNESS_NAMES).toContain("opencode");
+  });
+
+  test("parses the JSON storage tree with tools, subagents, compaction, tokens, and cost", async () => {
+    const path = join(FIXTURES, "opencode", "json", "storage", "session", "proj_demo", "ses_oc_json.json");
+    const session = await loadOpencodeSession(path);
+    expect(session.sessionId).toBe("ses_oc_json");
+    expect(session.harness).toBe("opencode");
+    expect(session.cwd).toBe("/tmp/demo-app");
+    expect(session.trajectories).toHaveLength(2);
+    const root = session.trajectories[0]!;
+    expect(root.steps.some((step) => step.source === "user" && step.text.includes("Inspect auth"))).toBe(true);
+    const read = root.steps.flatMap((step) => step.actions).find((action) => action.actionId === "call_oc_read");
+    expect(read?.canonicalType).toBe("file_read");
+    expect(read?.path).toBe("missing.py");
+    expect(read?.errored).toBe(true);
+    const bash = root.steps.flatMap((step) => step.actions).find((action) => action.actionId === "call_oc_bash");
+    expect(bash?.canonicalType).toBe("shell_command");
+    expect(bash?.command).toBe("pytest tests/test_auth.py");
+    expect(bash?.exitCode).toBe(1);
+    const task = root.steps.flatMap((step) => step.actions).find((action) => action.actionId === "call_oc_task");
+    expect(task?.canonicalType).toBe("subagent");
+    expect(task?.childTrajectoryId).toBe("ses_oc_child");
+    const child = session.trajectories[1]!;
+    expect(child.parentReason).toBe("subagent");
+    expect(child.parentTrajectoryId).toBe("ses_oc_json");
+    expect(child.steps.some((step) => step.text.includes("Found tests/test_auth.py"))).toBe(true);
+    const compact = root.steps.find((step) => step.compaction);
+    expect(compact?.compaction?.summary).toContain("auth test still failing");
+    const costed = root.steps.find((step) => step.metrics?.costUsd === 0.0042);
+    expect(costed?.metrics?.inputTokens).toBe(1225);
+    expect(costed?.metrics?.outputTokens).toBe(50);
+    expect(costed?.metrics?.cacheReadTokens).toBe(20);
+    expect(costed?.metrics?.reasoningTokens).toBe(10);
+    const atif = sessionToAtifJsonl(session);
+    expect(validateAtifJsonl(atif, { strict: true }).ok).toBe(true);
+    const restored = sessionsFromAtifJsonl(atif)[0]!;
+    expect(restored.harness).toBe("opencode");
+  });
+
+  test("reads 1.x and 2.x SQLite stores in read-only mode", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-db-"));
+    const v1 = join(work, "opencode.db");
+    const v2 = join(work, "opencode-v2.db");
+    await writeOpencodeV1Db(v1);
+    await writeOpencodeV2Db(v2);
+
+    const v1Session = await loadOpencodeSession(`${v1}#ses_oc_v1`);
+    expect(v1Session.trajectories).toHaveLength(2);
+    const edit = v1Session.trajectories[0]!.steps.flatMap((step) => step.actions).find((action) => action.actionId === "call_v1_edit");
+    expect(edit?.canonicalType).toBe("file_write");
+    expect(edit?.path).toBe("src/auth.py");
+    expect(v1Session.trajectories[1]?.parentReason).toBe("subagent");
+    expect(v1Session.trajectories[0]?.steps.some((step) => step.metrics?.costUsd === 0.002)).toBe(true);
+    expect(validateAtifJsonl(sessionToAtifJsonl(v1Session), { strict: true }).ok).toBe(true);
+
+    const v2Session = await loadOpencodeSession(`${v2}#ses_oc_v2`);
+    const shell = v2Session.trajectories[0]!.steps.flatMap((step) => step.actions).find((action) => action.actionId === "call_v2_shell");
+    expect(shell?.canonicalType).toBe("shell_command");
+    expect(shell?.exitCode).toBe(0);
+    const write = v2Session.trajectories[0]!.steps.flatMap((step) => step.actions).find((action) => action.actionId === "call_v2_edit");
+    expect(write?.path).toBe("main.go");
+    expect(v2Session.trajectories[0]?.steps.some((step) => step.compaction?.summary?.includes("Compacted v2"))).toBe(true);
+    expect(v2Session.trajectories[0]?.steps.some((step) => step.metrics?.costUsd === 0.0033)).toBe(true);
+    expect(validateAtifJsonl(sessionToAtifJsonl(v2Session), { strict: true }).ok).toBe(true);
+
+    const discovered = await discoverSessions({ paths: [v1], harnesses: ["opencode"] });
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0]?.path).toBe(`${v1}#ses_oc_v1`);
   });
 });

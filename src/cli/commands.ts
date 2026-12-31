@@ -17,6 +17,7 @@ import { writeHarborTasks } from "../export/harbor";
 import { validateDpoJsonl, validateEvalJsonl, validateSftJsonl } from "../export/schema";
 import { sessionsToSftJsonl } from "../export/sft";
 import type { EvalCase } from "../export/types";
+import { HARNESS_NAMES } from "../adapters/registry";
 import { runIngest, runRebuildIndex } from "../ingest/pipeline";
 import { writeFileAtomic } from "../io/atomic";
 import {
@@ -44,7 +45,7 @@ import {
   usageError,
 } from "./errors";
 
-const harnessChoice = ["claude-code", "codex-cli", "pi"] as const;
+const harnessChoice = HARNESS_NAMES;
 const severityChoice = ["low", "medium", "high", "critical"] as const;
 const detectorChoice = DETECTOR_IDS;
 

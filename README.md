@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
 
-TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, and pi sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
+TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, pi, and opencode sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
 
 TraceKit focuses on **cross-harness diagnosis and dataset curation**. Session viewers replay one harness's logs. TraceKit compares failure modes, wasted tokens, and cost across harnesses, then turns the same normalized trajectories into shareable ATIF or eval datasets.
 
@@ -121,7 +121,7 @@ bun src/cli.ts validate trajectories.atif.jsonl
 bun src/cli.ts export --in trajectories.atif.jsonl --check-redaction
 ```
 
-Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to print or export raw text.
+Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi|opencode`. Pass `--no-redact` to print or export raw text.
 
 Ingest merges into an existing store by default and reparses only new or changed source files, including Claude subagent transcripts. Use `--replace` to rewrite the index from the current run, `--prune` to drop sessions whose source files disappeared, `--concurrency N` to bound parallel session loads, and `--strict` to fail when any session is skipped. `--verbose` includes per-session diagnostics; the default ingest output is a summary.
 
@@ -145,7 +145,7 @@ Common flags:
 | Flag | Commands | Meaning |
 | --- | --- | --- |
 | `--path` | `ingest` | Explicit session file or directory; repeatable |
-| `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, or `pi` |
+| `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, `pi`, or `opencode` |
 | `--out` | `ingest`, `export` | Store directory or export path |
 | `--in` | `report`, `export`, `search`, `rebuild-index` | Store directory or ATIF export |
 | `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
@@ -217,7 +217,7 @@ native sessions  →  harness adapters  →  normalized trajectories
 Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
-- **Harness adapters** parse Claude Code, Codex CLI, and pi into a plain TypeScript session model.
+- **Harness adapters** parse Claude Code, Codex CLI, pi, and opencode into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
 - **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
 
@@ -232,6 +232,7 @@ Ingest stores original, unredacted sessions in `.tracekit/` with private file pe
 | Claude Code | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` plus `<uuid>/subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` overrides the root) |
 | Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and `.jsonl.zst`, plus `~/.codex/archived_sessions/` (`CODEX_HOME` overrides the root). `.jsonl.zst` uses native `zlib` zstd when available (Node 22.15+) and a bundled decoder on earlier Node 22 and Bun |
 | pi | `~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl`. Session trees v2 and v3 are supported; in-file branches become fork trajectories with stable leaf ids |
+| opencode | `~/.local/share/opencode/opencode.db` (or `opencode-<channel>.db`) plus leftover JSON under `storage/`. `XDG_DATA_HOME` relocates the data root; `OPENCODE_DB` overrides the database filename. TraceKit opens SQLite read-only through the Node 22 / Bun `node:sqlite` / `bun:sqlite` adapter. Supported stores: pre-1.2 JSON trees, 1.x `session`/`message`/`part` tables, and 2.x `session_v2`/`session_message` (with optional `session_part`). Child sessions (`parent_id`) become subagent trajectories. |
 
 ## ATIF v2.0
 

@@ -1,0 +1,8 @@
+{
+  "id": "prt_oc_reason",
+  "sessionID": "ses_oc_json",
+  "messageID": "msg_oc_asst",
+  "type": "reasoning",
+  "text": "Need a failing test first.",
+  "time": { "start": 1793354402000, "end": 1793354402500 }
+}

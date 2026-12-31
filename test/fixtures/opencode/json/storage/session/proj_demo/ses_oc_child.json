@@ -1,0 +1,10 @@
+{
+  "id": "ses_oc_child",
+  "slug": "demo-child",
+  "projectID": "proj_demo",
+  "directory": "/tmp/demo-app",
+  "parentID": "ses_oc_json",
+  "title": "JSON fixture child",
+  "version": "1.18.21",
+  "time": { "created": 1793354410000, "updated": 1793354420000 }
+}
