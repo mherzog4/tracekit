@@ -1,14 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { discoverSessionsDetailed } from "../src/adapters/discover";
+import { runIngest } from "../src/ingest/pipeline";
 import { parseClaudeCodeSession } from "../src/adapters/claude-code";
 import { joinCodexSessions, parseCodexSession } from "../src/adapters/codex-cli";
 import { discoverSessions } from "../src/adapters/discover";
 import { loadOpencodeSession } from "../src/adapters/opencode";
 import { HARNESS_NAMES } from "../src/adapters/registry";
 import { linkPiParentSessions, parsePiSession } from "../src/adapters/pi";
-import { writeOpencodeV1Db, writeOpencodeV2Db } from "./opencode-db";
+import { deleteOpencodeV2Session, writeOpencodeV1Db, writeOpencodeV2Db } from "./opencode-db";
 import { sessionToAtifJsonl } from "../src/atif/document";
 import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
 import { validateAtifJsonl } from "../src/atif/validator";
@@ -494,4 +496,116 @@ describe("opencode adapter", () => {
     expect(discovered).toHaveLength(1);
     expect(discovered[0]?.path).toBe(`${v1}#ses_oc_v1`);
   });
+
+  test("loads relative JSON storage paths and keeps child files in the parent fingerprint", async () => {
+    const fixtureRoot = join(FIXTURES, "opencode", "json");
+    const previous = process.cwd();
+    process.chdir(fixtureRoot);
+    try {
+      const session = await loadOpencodeSession("storage/session/proj_demo/ses_oc_json.json");
+      expect(session.trajectories[0]?.steps.length).toBeGreaterThan(0);
+      expect(session.trajectories).toHaveLength(2);
+    } finally {
+      process.chdir(previous);
+    }
+
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-rel-"));
+    const copied = join(work, "json");
+    await copyDir(join(FIXTURES, "opencode", "json"), copied);
+    const store = join(work, "store");
+    const first = await runIngest({
+      paths: [copied],
+      harnesses: ["opencode"],
+      out: store,
+    });
+    expect(first.session_count).toBe(1);
+    const childPart = join(copied, "storage", "part", "msg_oc_child_asst", "prt_oc_child_text.json");
+    const original = await readFile(childPart, "utf8");
+    await writeFile(childPart, original.replace("Found tests/test_auth.py", "Found tests/test_auth.py updated"));
+    const second = await runIngest({
+      paths: [copied],
+      harnesses: ["opencode"],
+      out: store,
+    });
+    expect(second.updated_count).toBe(1);
+  });
+
+  test("walks a parent directory without duplicating JSON child sessions", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-walk-"));
+    const store = join(work, "store");
+    const ingest = await runIngest({
+      paths: [join(FIXTURES, "opencode")],
+      harnesses: ["opencode"],
+      out: store,
+    });
+    expect(ingest.session_count).toBe(1);
+    const exported = await runCliExport(store, join(work, "out.atif.jsonl"));
+    expect(exported).toContain("ses_oc_json");
+  });
+
+  test("reads a custom SQLite filename and skips a corrupt neighbor database", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-custom-"));
+    const custom = join(work, "sessions.sqlite");
+    await writeOpencodeV2Db(custom);
+    const session = await loadOpencodeSession(`${custom}#ses_oc_v2`);
+    expect(session.sessionId).toBe("ses_oc_v2");
+
+    const root = join(work, "opencode");
+    await mkdir(root, { recursive: true });
+    await writeOpencodeV2Db(join(root, "opencode.db"));
+    await writeFile(join(root, "opencode-dev.db"), "not a sqlite database");
+    const detailed = await discoverSessionsDetailed({ opencodeRoot: root, harnesses: ["opencode"], home: work });
+    expect(detailed.sessions).toHaveLength(1);
+    expect(detailed.skipped.some((item) => item.path.endsWith("opencode-dev.db"))).toBe(true);
+  });
+
+  test("prunes a deleted SQLite session while the database file remains", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-prune-"));
+    const dbPath = join(work, "opencode.db");
+    await writeOpencodeV2Db(dbPath, "ses_oc_v2_b");
+    const store = join(work, "store");
+    const first = await runIngest({ paths: [dbPath], harnesses: ["opencode"], out: store });
+    expect(first.session_count).toBe(2);
+    await deleteOpencodeV2Session(dbPath, "ses_oc_v2");
+    const second = await runIngest({ paths: [dbPath], harnesses: ["opencode"], out: store, prune: true });
+    expect(second.session_count).toBe(1);
+    expect(second.deleted.map((item) => item.session_id)).toContain("ses_oc_v2");
+    expect(second.pruned_count).toBe(1);
+  });
+
+  test("ignores path traversal in legacy message ids", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-escape-"));
+    const storage = join(work, "storage");
+    await mkdir(join(storage, "session", "proj_demo"), { recursive: true });
+    await mkdir(join(storage, "message", "ses_escape"), { recursive: true });
+    await writeFile(
+      join(storage, "session", "proj_demo", "ses_escape.json"),
+      JSON.stringify({ id: "ses_escape", directory: "/tmp/demo-app", version: "1.0.0", time: { created: 1, updated: 2 } }),
+    );
+    await writeFile(
+      join(storage, "message", "ses_escape", "msg_escape.json"),
+      JSON.stringify({ id: "../outside", role: "user", time: { created: 1 } }),
+    );
+    await mkdir(join(work, "outside"), { recursive: true });
+    await writeFile(join(work, "outside", "prt.json"), JSON.stringify({ type: "text", text: "leaked" }));
+    const session = await loadOpencodeSession(join(storage, "session", "proj_demo", "ses_escape.json"));
+    expect(JSON.stringify(session)).not.toContain("leaked");
+  });
 });
+
+async function copyDir(from: string, to: string): Promise<void> {
+  const { cp } = await import("node:fs/promises");
+  await cp(from, to, { recursive: true });
+}
+
+async function runCliExport(store: string, out: string): Promise<string> {
+  const { sessionsToAtifJsonl } = await import("../src/atif/document");
+  const { readCachedSessions } = await import("../src/store/index-db");
+  const cached = await readCachedSessions(store);
+  const jsonl = sessionsToAtifJsonl(cached.map((item) => ({ session: item.session })));
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(out, jsonl);
+  const validated = validateAtifJsonl(jsonl, { strict: true });
+  expect(validated.ok).toBe(true);
+  return jsonl;
+}

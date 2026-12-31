@@ -127,7 +127,17 @@ export async function writeOpencodeV1Db(path: string): Promise<void> {
   }
 }
 
-export async function writeOpencodeV2Db(path: string): Promise<void> {
+export async function deleteOpencodeV2Session(path: string, sessionId: string): Promise<void> {
+  const db = await openSqlite(path);
+  try {
+    db.prepare("DELETE FROM session_message WHERE session_id = ?").run(sessionId);
+    db.prepare("DELETE FROM session_v2 WHERE id = ?").run(sessionId);
+  } finally {
+    db.close();
+  }
+}
+
+export async function writeOpencodeV2Db(path: string, extraRootId?: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const db = await openSqlite(path);
   try {
@@ -181,6 +191,34 @@ export async function writeOpencodeV2Db(path: string): Promise<void> {
     const insert = db.prepare(
       `INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
+    if (extraRootId) {
+      db.prepare(
+        `INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, cost, agent, model, time_created, time_updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        extraRootId,
+        "proj_demo",
+        null,
+        extraRootId,
+        "/tmp/demo-app",
+        extraRootId,
+        "2.0.12",
+        0,
+        "build",
+        JSON.stringify({ id: "claude-sonnet-4-5", providerID: "anthropic" }),
+        1793354620000,
+        1793354621000,
+      );
+      insert.run(
+        `msg_${extraRootId}`,
+        extraRootId,
+        "user",
+        1,
+        1793354620000,
+        1793354620000,
+        JSON.stringify({ time: { created: 1793354620000 }, text: "second root session" }),
+      );
+    }
     insert.run(
       "msg_v2_user",
       "ses_oc_v2",

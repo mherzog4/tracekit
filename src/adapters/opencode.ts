@@ -1,5 +1,5 @@
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
   Metrics,
   NormalizedSession,
@@ -49,7 +49,7 @@ export function parseSqliteSessionPath(path: string): { dbPath: string; sessionI
   if (hash <= 0) return undefined;
   const dbPath = path.slice(0, hash);
   const sessionId = path.slice(hash + 1);
-  if (!dbPath.endsWith(".db") || sessionId.length === 0) return undefined;
+  if (dbPath.length === 0 || sessionId.length === 0 || sessionId.includes("#")) return undefined;
   return { dbPath, sessionId };
 }
 
@@ -108,33 +108,102 @@ export async function listSqliteRootSessions(dbPath: string): Promise<OpencodeSe
   }
 }
 
-export async function listJsonSessions(storageRoot: string): Promise<Array<{ path: string; info: OpencodeSessionInfo }>> {
+export async function sqliteSessionPresent(
+  dbPath: string,
+  sessionId: string,
+): Promise<"present" | "missing" | "unreadable"> {
+  try {
+    const db = await openOpencodeDb(dbPath);
+    try {
+      const tables = tableNames(db);
+      if (tables.has("session_v2")) {
+        const row = db.prepare("SELECT id FROM session_v2 WHERE id = ?").get(sessionId);
+        if (row) return "present";
+      }
+      if (tables.has("session")) {
+        const row = db.prepare("SELECT id FROM session WHERE id = ?").get(sessionId);
+        if (row) return "present";
+      }
+      return "missing";
+    } finally {
+      db.close();
+    }
+  } catch {
+    return "unreadable";
+  }
+}
+
+export async function sourceStillPresent(path: string): Promise<boolean> {
+  const sqlite = parseSqliteSessionPath(path);
+  if (sqlite && (await isSqliteFile(sqlite.dbPath))) {
+    const state = await sqliteSessionPresent(sqlite.dbPath, sqlite.sessionId);
+    return state !== "missing";
+  }
+  return Boolean(await stat(path).catch(() => undefined));
+}
+
+export async function listJsonSessions(
+  storageRoot: string,
+): Promise<{ sessions: Array<{ path: string; info: OpencodeSessionInfo }>; skipped: Array<{ path: string; message: string }> }> {
   const files = await jsonSessionFiles(storageRoot);
   const loaded: Array<{ path: string; info: OpencodeSessionInfo }> = [];
+  const skipped: Array<{ path: string; message: string }> = [];
   for (const path of files) {
-    const info = sessionInfoFromJson(await readJson(path), basename(path, ".json"));
-    if (info) loaded.push({ path, info });
+    try {
+      const info = sessionInfoFromJson(await readJson(path), basename(path, ".json"));
+      if (info) loaded.push({ path: resolve(path), info });
+      else skipped.push({ path, message: `unrecognized opencode session file: ${path}` });
+    } catch (error) {
+      skipped.push({
+        path,
+        message: error instanceof Error ? error.message : `corrupt opencode session file: ${path}`,
+      });
+    }
   }
   const ids = new Set(loaded.map((item) => item.info.id));
-  return loaded.filter((item) => !item.info.parentId || !ids.has(item.info.parentId));
+  return {
+    sessions: loaded.filter((item) => !item.info.parentId || !ids.has(item.info.parentId)),
+    skipped,
+  };
 }
 
 export async function jsonSessionRelatedPaths(sessionPath: string, sessionId: string): Promise<string[]> {
   const storage = storageRootFromSessionPath(sessionPath);
   if (!storage) return [];
   const related: string[] = [];
-  related.push(...(await walkFiles(join(storage, "message", sessionId))));
-  related.push(...(await walkFiles(join(storage, "session", "message", sessionId))));
-  const messages = related.filter((path) => path.endsWith(".json"));
-  for (const messagePath of messages) {
-    const messageId = basename(messagePath, ".json");
-    related.push(...(await walkFiles(join(storage, "part", messageId))));
-    related.push(...(await walkFiles(join(storage, "part", sessionId, messageId))));
-    related.push(...(await walkFiles(join(storage, "session", "part", sessionId, messageId))));
-  }
-  const children = await jsonChildSessionFiles(storage, sessionId);
-  related.push(...children);
+  await collectJsonDependencies(storage, sessionId, related, new Set());
   return [...new Set(related)];
+}
+
+async function collectJsonDependencies(
+  storage: string,
+  sessionId: string,
+  related: string[],
+  seen: Set<string>,
+): Promise<void> {
+  if (!isSafePathComponent(sessionId) || seen.has(sessionId)) return;
+  seen.add(sessionId);
+  const messageFiles = [
+    ...(await walkFiles(safeJoin(storage, "message", sessionId))),
+    ...(await walkFiles(safeJoin(storage, "session", "message", sessionId))),
+  ];
+  related.push(...messageFiles);
+  for (const messagePath of messageFiles.filter((path) => path.endsWith(".json"))) {
+    const messageId = basename(messagePath, ".json");
+    if (!isSafePathComponent(messageId)) continue;
+    related.push(...(await walkFiles(safeJoin(storage, "part", messageId))));
+    related.push(...(await walkFiles(safeJoin(storage, "part", sessionId, messageId))));
+    related.push(...(await walkFiles(safeJoin(storage, "session", "part", sessionId, messageId))));
+  }
+  for (const childPath of await jsonChildSessionFiles(storage, sessionId)) {
+    related.push(childPath);
+    try {
+      const info = sessionInfoFromJson(await readJson(childPath), basename(childPath, ".json"));
+      if (info) await collectJsonDependencies(storage, info.id, related, seen);
+    } catch {
+      // Skip unreadable child metadata; the parent fingerprint still includes the child file.
+    }
+  }
 }
 
 export async function loadOpencodeSession(path: string): Promise<NormalizedSession> {
@@ -143,7 +212,7 @@ export async function loadOpencodeSession(path: string): Promise<NormalizedSessi
     const loaded = await loadSqliteTree(sqlite.dbPath, sqlite.sessionId);
     return parseOpencodeLoaded(loaded);
   }
-  if (path.endsWith(".db") || (await isSqliteFile(path))) {
+  if (await isSqliteFile(path)) {
     const roots = await listSqliteRootSessions(path);
     if (roots.length === 1) {
       return parseOpencodeLoaded(await loadSqliteTree(path, roots[0]!.id));
@@ -298,6 +367,7 @@ function hydrateV2Messages(
 }
 
 async function readJsonTree(sessionPath: string, seen: Set<string>): Promise<OpencodeLoadedSession> {
+  sessionPath = resolve(sessionPath);
   const raw = await readJson(sessionPath);
   const info = sessionInfoFromJson(raw, basename(sessionPath, ".json"));
   if (!info) throw new Error(`unrecognized opencode session file: ${sessionPath}`);
@@ -314,7 +384,8 @@ async function readJsonTree(sessionPath: string, seen: Set<string>): Promise<Ope
 }
 
 async function readJsonMessages(storage: string, sessionId: string): Promise<OpencodeMessage[]> {
-  const dirs = [join(storage, "message", sessionId), join(storage, "session", "message", sessionId)];
+  if (!isSafePathComponent(sessionId)) return [];
+  const dirs = [safeJoin(storage, "message", sessionId), safeJoin(storage, "session", "message", sessionId)];
   const files: string[] = [];
   for (const dir of dirs) files.push(...(await walkFiles(dir)));
   const messages: OpencodeMessage[] = [];
@@ -322,6 +393,7 @@ async function readJsonMessages(storage: string, sessionId: string): Promise<Ope
     const data = asRecord(await readJson(path));
     if (!data) continue;
     const id = asString(data["id"]) ?? basename(path, ".json");
+    if (!isSafePathComponent(id)) continue;
     const parts = await readJsonParts(storage, sessionId, id, data);
     messages.push({
       id,
@@ -341,10 +413,11 @@ async function readJsonParts(
   messageId: string,
   data: Record<string, unknown>,
 ): Promise<Record<string, unknown>[]> {
+  if (!isSafePathComponent(sessionId) || !isSafePathComponent(messageId)) return [];
   const dirs = [
-    join(storage, "part", messageId),
-    join(storage, "part", sessionId, messageId),
-    join(storage, "session", "part", sessionId, messageId),
+    safeJoin(storage, "part", messageId),
+    safeJoin(storage, "part", sessionId, messageId),
+    safeJoin(storage, "session", "part", sessionId, messageId),
   ];
   const parts: Record<string, unknown>[] = [];
   for (const dir of dirs) {
@@ -843,23 +916,43 @@ async function jsonChildSessionFiles(storage: string, parentId: string): Promise
   const children: string[] = [];
   for (const path of files) {
     const info = sessionInfoFromJson(await readJson(path), basename(path, ".json"));
-    if (info?.parentId === parentId) children.push(path);
+    if (info?.parentId === parentId) children.push(resolve(path));
   }
   return children;
 }
 
 export function storageRootFromSessionPath(sessionPath: string): string | undefined {
-  const normalized = sessionPath.replace(/\\/g, "/");
+  const absolute = resolve(sessionPath);
+  const normalized = absolute.replace(/\\/g, "/");
   const marker = "/storage/session/";
   const index = normalized.lastIndexOf(marker);
-  if (index < 0) return undefined;
-  return sessionPath.slice(0, index + "/storage".length);
+  if (index >= 0) return absolute.slice(0, index + "/storage".length);
+  const storageSession = `${sep}session${sep}`;
+  const sessionIndex = absolute.lastIndexOf(storageSession);
+  if (sessionIndex >= 0 && basename(dirname(absolute.slice(0, sessionIndex + 1))) === "storage") {
+    return absolute.slice(0, sessionIndex);
+  }
+  return undefined;
 }
 
 export async function findOpencodeStorageRoot(path: string): Promise<string | undefined> {
-  if (await exists(join(path, "storage", "session"))) return join(path, "storage");
-  if (await exists(join(path, "session"))) return path;
+  const root = resolve(path);
+  if (await exists(join(root, "storage", "session"))) return join(root, "storage");
+  if (await exists(join(root, "session"))) return root;
   return undefined;
+}
+
+function isSafePathComponent(value: string): boolean {
+  return value.length > 0 && value !== "." && value !== ".." && !value.includes("/") && !value.includes("\\") && !value.includes("\0");
+}
+
+function safeJoin(root: string, ...parts: string[]): string {
+  if (parts.some((part) => !isSafePathComponent(part))) return join(root, "__invalid_opencode_path__");
+  const resolvedRoot = resolve(root);
+  const target = resolve(resolvedRoot, ...parts);
+  const rel = relative(resolvedRoot, target);
+  if (rel.startsWith("..") || isAbsolute(rel)) return join(resolvedRoot, "__invalid_opencode_path__");
+  return target;
 }
 
 async function walkFiles(dir: string): Promise<string[]> {

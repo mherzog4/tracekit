@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { missingPathError } from "../cli/errors";
 import { readFirstNonEmptyLine, readSessionTextStreamed } from "../io/lines";
 import type { HarnessName } from "../model/types";
@@ -79,7 +79,7 @@ export async function discoverSessionsDetailed(options: DiscoverOptions = {}): P
     found.push(...(await discoverPi(options.piRoot ?? join(home, ".pi", "agent"))));
   }
   if (harnesses.includes("opencode")) {
-    found.push(...(await discoverOpencode(options.opencodeRoot ?? defaultOpencodeRoot(home))));
+    found.push(...(await discoverOpencode(options.opencodeRoot ?? defaultOpencodeRoot(home), skipped)));
   }
   return { sessions: dedupe(found), skipped };
 }
@@ -111,13 +111,13 @@ async function discoverFromExplicitPath(
         },
       ];
     }
-    if (path.endsWith(".db") || (await isSqliteFile(path))) {
+    if (await isSqliteFile(path)) {
       if (options.harnesses && !options.harnesses.includes("opencode")) return [];
-      return discoverOpencodeDatabase(path);
+      return discoverOpencodeDatabase(path, skipped);
     }
     if (path.endsWith(".json") && storageRootFromSessionPath(path)) {
       if (options.harnesses && !options.harnesses.includes("opencode")) return [];
-      return discoverOpencodeJsonFile(path);
+      return discoverOpencodeJsonFile(path, skipped);
     }
     const sniffed = await sniffHarnessDetailed(path);
     const harness = sniffed.harness ?? inferHarness(path, options.harnesses);
@@ -143,15 +143,21 @@ async function discoverFromExplicitPath(
     return discoverPi(path);
   }
   if (await isOpencodeRoot(path)) {
-    return discoverOpencode(path);
+    return discoverOpencode(path, skipped);
   }
   const files = await walk(path);
   const found: DiscoveredSession[] = [];
+  const jsonStores = new Set<string>();
   for (const file of files) {
-    if (file.endsWith(".db") || (file.endsWith(".json") && storageRootFromSessionPath(file))) {
+    if (await isSqliteFile(file)) {
       if (options.harnesses && !options.harnesses.includes("opencode")) continue;
-      if (file.endsWith(".db")) found.push(...(await discoverOpencodeDatabase(file)));
-      else found.push(...(await discoverOpencodeJsonFile(file)));
+      found.push(...(await discoverOpencodeDatabase(file, skipped)));
+      continue;
+    }
+    const storage = file.endsWith(".json") ? storageRootFromSessionPath(file) : undefined;
+    if (storage) {
+      if (options.harnesses && !options.harnesses.includes("opencode")) continue;
+      jsonStores.add(storage);
       continue;
     }
     if (!/\.jsonl(?:\.zst)?$/.test(file)) continue;
@@ -169,6 +175,9 @@ async function discoverFromExplicitPath(
     if (options.harnesses && !options.harnesses.includes(harness)) continue;
     const related = harness === "claude-code" ? await claudeRelated(file) : [];
     found.push({ harness, path: file, relatedPaths: related });
+  }
+  for (const storage of jsonStores) {
+    found.push(...(await discoverOpencodeJsonStore(storage, skipped)));
   }
   return found;
 }
@@ -241,17 +250,19 @@ async function discoverPi(root: string): Promise<DiscoveredSession[]> {
 }
 
 async function isOpencodeRoot(path: string): Promise<boolean> {
-  const normalized = path.replace(/\\/g, "/");
-  if (normalized.endsWith("/opencode") || normalized.endsWith("/.local/share/opencode")) return true;
-  if ((await listOpencodeDatabases(path)).length > 0) return true;
+  try {
+    if ((await listOpencodeDatabases(path)).length > 0) return true;
+  } catch {
+    return true;
+  }
   return Boolean(await findOpencodeStorageRoot(path));
 }
 
-async function discoverOpencode(root: string): Promise<DiscoveredSession[]> {
+async function discoverOpencode(root: string, skipped: DiscoverSkip[]): Promise<DiscoveredSession[]> {
   const found: DiscoveredSession[] = [];
   const seen = new Set<string>();
   for (const dbPath of await listOpencodeDatabases(root)) {
-    for (const session of await discoverOpencodeDatabase(dbPath)) {
+    for (const session of await discoverOpencodeDatabase(dbPath, skipped)) {
       found.push(session);
       const parsed = parseSqliteSessionPath(session.path);
       if (parsed) seen.add(parsed.sessionId);
@@ -259,40 +270,76 @@ async function discoverOpencode(root: string): Promise<DiscoveredSession[]> {
   }
   const storage = (await findOpencodeStorageRoot(root)) ?? join(root, "storage");
   if (await exists(storage)) {
-    for (const item of await listJsonSessions(storage)) {
-      if (seen.has(item.info.id)) continue;
-      found.push({
-        harness: "opencode",
-        path: item.path,
-        relatedPaths: await jsonSessionRelatedPaths(item.path, item.info.id),
-      });
-    }
+    found.push(...(await discoverOpencodeJsonStore(storage, skipped, seen)));
   }
   return found;
 }
 
-async function discoverOpencodeDatabase(dbPath: string): Promise<DiscoveredSession[]> {
-  const related = await sqliteRelatedPaths(dbPath);
-  const sessions = await listSqliteRootSessions(dbPath);
-  return sessions.map((session) => ({
-    harness: "opencode" as const,
-    path: sqliteSessionPath(dbPath, session.id),
-    relatedPaths: related,
-  }));
+async function discoverOpencodeJsonStore(
+  storage: string,
+  skipped: DiscoverSkip[],
+  seen: Set<string> = new Set(),
+): Promise<DiscoveredSession[]> {
+  const listed = await listJsonSessions(storage);
+  for (const item of listed.skipped) {
+    skipped.push({ path: item.path, code: "corrupt", message: item.message });
+  }
+  const found: DiscoveredSession[] = [];
+  for (const item of listed.sessions) {
+    if (seen.has(item.info.id)) continue;
+    found.push({
+      harness: "opencode",
+      path: item.path,
+      relatedPaths: await jsonSessionRelatedPaths(item.path, item.info.id),
+    });
+  }
+  return found;
 }
 
-async function discoverOpencodeJsonFile(path: string): Promise<DiscoveredSession[]> {
+async function discoverOpencodeDatabase(dbPath: string, skipped: DiscoverSkip[]): Promise<DiscoveredSession[]> {
+  try {
+    if (!(await isSqliteFile(dbPath))) {
+      skipped.push({ path: dbPath, code: "corrupt", message: `corrupt opencode database: ${dbPath}` });
+      return [];
+    }
+    const related = await sqliteRelatedPaths(dbPath);
+    const sessions = await listSqliteRootSessions(dbPath);
+    return sessions.map((session) => ({
+      harness: "opencode" as const,
+      path: sqliteSessionPath(dbPath, session.id),
+      relatedPaths: related,
+    }));
+  } catch (error) {
+    skipped.push({
+      path: dbPath,
+      code: "corrupt",
+      message: error instanceof Error ? error.message : `corrupt opencode database: ${dbPath}`,
+    });
+    return [];
+  }
+}
+
+async function discoverOpencodeJsonFile(path: string, skipped: DiscoverSkip[]): Promise<DiscoveredSession[]> {
   const storage = storageRootFromSessionPath(path);
   if (!storage) return [];
-  const roots = await listJsonSessions(storage);
-  const match = roots.find((item) => item.path === path);
+  const listed = await listJsonSessions(storage);
+  for (const item of listed.skipped) {
+    skipped.push({ path: item.path, code: "corrupt", message: item.message });
+  }
+  const resolved = resolve(path);
+  const match = listed.sessions.find((item) => item.path === resolved);
   if (!match) {
     try {
       const info = JSON.parse(await readFile(path, "utf8")) as { id?: string; parentID?: string };
       const id = info.id;
       if (!id) return [];
       return [{ harness: "opencode", path, relatedPaths: await jsonSessionRelatedPaths(path, id) }];
-    } catch {
+    } catch (error) {
+      skipped.push({
+        path,
+        code: "corrupt",
+        message: error instanceof Error ? error.message : `corrupt opencode session file: ${path}`,
+      });
       return [];
     }
   }
@@ -316,7 +363,8 @@ function inferHarness(path: string, allowed?: HarnessName[]): HarnessName | unde
   if (
     normalized.includes("/opencode/") ||
     normalized.includes("/.local/share/opencode/") ||
-    /opencode(?:-[A-Za-z0-9._-]+)?\.db(?:#|$)/.test(normalized)
+    /(?:^|[\\/])opencode(?:-[A-Za-z0-9._-]+)?\.db(?:#|$)/.test(normalized) ||
+    /#[A-Za-z0-9._-]+$/.test(normalized)
   ) {
     candidates.push("opencode");
   }

@@ -21,13 +21,13 @@ export interface SourceFingerprint {
 export function resolveFingerprintPath(path: string): string {
   const hash = path.indexOf("#");
   if (hash <= 0) return path;
-  const file = path.slice(0, hash);
-  return file.endsWith(".db") ? file : path;
+  return path.slice(0, hash);
 }
 
 export async function fingerprintFile(path: string, options: { hash?: boolean } = {}): Promise<FileFingerprint | undefined> {
-  const resolved = resolveFingerprintPath(path);
-  const info = await stat(resolved).catch(() => undefined);
+  const direct = await stat(path).catch(() => undefined);
+  const resolved = direct?.isFile() ? path : resolveFingerprintPath(path);
+  const info = resolved === path ? direct : await stat(resolved).catch(() => undefined);
   if (!info || !info.isFile()) return undefined;
   const hash =
     options.hash === false ? "" : createHash("sha256").update(await readFile(resolved)).digest("hex");
