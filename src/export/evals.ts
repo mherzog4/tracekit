@@ -18,16 +18,19 @@ import { EVAL_SCHEMA_VERSION, type EvalCase, type ExportProvenance } from "./typ
 export function sessionsToEvalCases(
   sessions: NormalizedSession[],
   findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+  selectFinding?: (finding: Finding, session: NormalizedSession) => boolean,
 ): EvalCase[] {
   const cases: EvalCase[] = [];
   for (const session of sessions) {
     const findings = findingsFor(session);
-    if (findings.length === 0) {
+    const selected = selectFinding ? findings.filter((finding) => selectFinding(finding, session)) : findings;
+    if (selected.length === 0) {
+      if (selectFinding) continue;
       const root = rootTrajectory(session);
       if (root) cases.push(successCase(session, root, findings));
       continue;
     }
-    for (const finding of findings) {
+    for (const finding of selected) {
       const trajectory = trajectoryById(session, finding.trajectoryId) ?? rootTrajectory(session);
       if (!trajectory) continue;
       cases.push(failureCase(session, trajectory, finding, findings));

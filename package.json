@@ -42,7 +42,7 @@
     "benchmark:ingest": "bun run build:node && bun scripts/benchmark-ingest.ts",
     "atlas": "bun scripts/atlas.ts",
     "atlas:fixture": "bun scripts/atlas.ts --fixture --consent personal --exclude-file benchmarks/atlas/fixture/exclusions.txt --accept-exclusions --out atlas-out/fixture",
-    "build:node": "bun build src/cli.ts --target=node --outfile=dist/cli.js --banner='#!/usr/bin/env node' && chmod +x dist/cli.js",
+    "build:node": "bun build src/cli.ts --target=node --outdir=dist --splitting --entry-naming=cli.js --chunk-naming=[name]-[hash].js --banner='#!/usr/bin/env node' && chmod +x dist/cli.js",
     "build:lib": "bun build src/index.ts --target=node --outfile=dist/index.js && tsc -p tsconfig.build.json",
     "build:bin": "bun build --compile src/cli.ts --outfile=dist/tracekit",
     "build": "bun run build:node && bun run build:lib && bun run build:bin",

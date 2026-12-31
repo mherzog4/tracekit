@@ -34,6 +34,7 @@ const README_COMMANDS = [
   "npx @tracekit/cli --help",
   "bun src/cli.ts ingest",
   "bun src/cli.ts report --in .tracekit --format table",
+  "bun src/cli.ts ui --in .tracekit --no-open",
   "bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl",
   "bun src/cli.ts validate trajectories.atif.jsonl",
 ] as const;
@@ -90,6 +91,8 @@ function checkReadme(readme: string, issues: DocsIssue[]): void {
     "session viewers",
     "Demo",
     "CLI reference",
+    "tracekit ui",
+    "failure-cluster dashboard",
     "docs/adapters/cursor-and-devin.md",
     "--harness cursor",
     "tracekit hook",
@@ -318,7 +321,7 @@ async function checkDocumentedCommands(root: string, issues: DocsIssue[]): Promi
     return;
   }
   const helpText = stripAnsi(help.stdout + help.stderr);
-  for (const command of ["ingest", "report", "export", "validate", "hook"]) {
+  for (const command of ["ingest", "report", "export", "validate", "hook", "ui"]) {
     if (!helpText.includes(command)) {
       issues.push({ file: "README.md", message: `CLI help is missing command ${command}` });
     }

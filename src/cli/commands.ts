@@ -3,14 +3,13 @@ import { Console, Effect, Option } from "effect";
 import { readFile, stat } from "node:fs/promises";
 import { collectReferencedBlobs, writeAtifTarZst } from "../atif/archive";
 import { sessionsToAtifJsonl } from "../atif/document";
-import { loadAtifSessions, looksLikeAtifJsonl, readAtifInput, validateAtifInput } from "../atif/load";
+import { readAtifInput, validateAtifInput } from "../atif/load";
 import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
 import { atlasFixturePaths, loadAtlasSessions } from "../atlas/load";
 import { parseConsent, runAtlas } from "../atlas/pipeline";
 import { verifyAtlasOutput } from "../atlas/redaction";
 import type { AtlasCorpusKind } from "../atlas/types";
-import { runDetectors } from "../detectors/index";
 import { sessionsToDpoJsonl } from "../export/dpo";
 import { sessionsToEvalCases, sessionsToEvalJsonl } from "../export/evals";
 import { writeHarborTasks } from "../export/harbor";
@@ -24,7 +23,6 @@ import { writeFileAtomic } from "../io/atomic";
 import {
   DETECTOR_IDS,
   type DetectorId,
-  type Finding,
   type HarnessName,
   type NormalizedSession,
   type Severity,
@@ -47,7 +45,8 @@ import { LLM_PROVIDERS, type LlmProviderId } from "../llm/types";
 import { filterSessions, type SessionFilter } from "../report/filter";
 import { DEFAULT_PRICE_TABLE, parsePriceTable, type PriceTable } from "../report/prices";
 import { buildReport, renderMarkdown, renderNdjson, renderTable } from "../report/report";
-import { readCachedSessions, searchIndex } from "../store/index-db";
+import { searchIndex } from "../store/index-db";
+import { loadTracekitInput } from "./input";
 import {
   EXIT,
   emptyDiscoveryError,
@@ -158,7 +157,7 @@ export const reportCommand = Command.make(
   (opts) =>
     runCli(opts.json || opts.format === "json" || opts.format === "ndjson", async () => {
       const table = await loadPriceTable(opts.priceTable);
-      const loaded = await loadReportInput(opts.in);
+      const loaded = await loadTracekitInput(opts.in);
       const filtered = filterSessions(loaded.sessions, loaded.findingsFor, toFilter(opts));
       const findings = filtered.sessions.flatMap((session) => loaded.findingsFor(session));
       let report = buildReport(filtered.sessions, undefined, table, findings);
@@ -221,7 +220,7 @@ export const exportCommand = Command.make(
       if (minQuality < 0 || minQuality > 1) {
         throw usageError("--min-quality must be between 0 and 1");
       }
-      const loaded = await loadExportInputPromise(opts.in);
+      const loaded = await loadTracekitInput(opts.in);
       const filtered = filterSessions(loaded.sessions, loaded.findingsFor, {
         ...toFilter(opts),
         onlyFailures: opts.onlyFailures,
@@ -466,6 +465,56 @@ export const atlasCommand = Command.make(
     }),
 );
 
+export const uiCommand = Command.make(
+  "ui",
+  {
+    in: inOption,
+    port: Options.integer("port").pipe(Options.withDefault(8787)),
+    host: Options.text("host").pipe(Options.withDefault("127.0.0.1")),
+    noRedact: Options.boolean("no-redact").pipe(Options.withDefault(false)),
+    noOpen: Options.boolean("no-open").pipe(Options.withDefault(false)),
+    priceTable: priceTableOption,
+    json: jsonOption,
+  },
+  (opts) =>
+    runCli(opts.json, async () => {
+      const table = await loadPriceTable(opts.priceTable);
+      const { startUiFromInput } = await import("../ui/server");
+      const started = await startUiFromInput({
+        input: opts.in,
+        host: opts.host,
+        port: opts.port,
+        redact: !opts.noRedact,
+        open: !opts.noOpen,
+        priceTable: table,
+      });
+      if (opts.json) {
+        await ConsoleLog(
+          JSON.stringify({
+            ok: true,
+            command: "ui",
+            url: started.url,
+            host: started.host,
+            port: started.port,
+            redacted: started.redacted,
+            in: opts.in,
+          }),
+        );
+      } else {
+        await ConsoleLog(
+          [
+            "TraceKit failure-cluster dashboard",
+            started.url,
+            `bind=${started.host} redacted=${started.redacted}`,
+            "Localhost only. This view ranks failure clusters; it is not a session viewer.",
+            "Press Ctrl+C to stop.",
+          ].join("\n"),
+        );
+      }
+      await waitForShutdown(started.close);
+    }),
+);
+
 export const rootCommand = Command.make("tracekit").pipe(
   Command.withSubcommands([
     ingestCommand,
@@ -476,6 +525,7 @@ export const rootCommand = Command.make("tracekit").pipe(
     validateCommand,
     hookCommand,
     atlasCommand,
+    uiCommand,
   ]),
 );
 
@@ -607,41 +657,14 @@ async function loadPriceTable(path: Option.Option<string>): Promise<PriceTable> 
   }
 }
 
-async function loadReportInput(input: string): Promise<LoadedInput> {
-  return loadExportInputPromise(input);
-}
-
-interface LoadedInput {
-  sessions: NormalizedSession[];
-  blobs: Map<string, Uint8Array>;
-  findingsFor: (session: NormalizedSession) => Finding[];
-}
-
-async function loadExportInputPromise(input: string): Promise<LoadedInput> {
-  if (input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")) {
-    const loaded = await readAtifInput(input);
-    return { sessions: await loadAtifSessions(input), blobs: loaded.blobs, findingsFor: runDetectors };
-  }
-  const info = await stat(input).catch(() => undefined);
-  if (!info) throw missingStoreError(input);
-  if (info.isFile()) {
-    const text = await readFile(input, "utf8");
-    if (
-      looksLikeAtifJsonl(text) ||
-      input.endsWith(".jsonl") ||
-      input.endsWith(".atif.jsonl") ||
-      input.endsWith(".atif-e.jsonl")
-    ) {
-      return { sessions: await loadAtifSessions(input), blobs: new Map(), findingsFor: runDetectors };
-    }
-  }
-  const cached = await readCachedSessions(input);
-  const findingsBySession = new Map(cached.map((item) => [item.session.sessionId, item.findings]));
-  return {
-    sessions: cached.map((item) => item.session),
-    blobs: new Map(),
-    findingsFor: (session) => findingsBySession.get(session.sessionId) ?? runDetectors(session),
-  };
+async function waitForShutdown(close: () => Promise<void>): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const stop = () => {
+      void close().finally(() => resolve());
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
 }
 
 async function checkExistingExport(input: string) {

@@ -44,6 +44,7 @@ bun src/cli.ts ingest \
   --path test/fixtures/pi/2026-10-30T12-00-00-000Z_pi-sess-1.jsonl \
   --out .tracekit
 bun src/cli.ts report --in .tracekit --format table
+bun src/cli.ts ui --in .tracekit --no-open
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
 bun src/cli.ts validate trajectories.atif.jsonl
 ```
@@ -110,6 +111,9 @@ bun src/cli.ts report --in .tracekit --format md
 bun src/cli.ts report --in .tracekit --name-clusters --llm-provider ollama --llm-model llama3.2
 bun src/cli.ts report --in .tracekit --name-clusters --llm-provider openai --llm-model gpt-4o-mini --max-llm-tokens 8000 --max-llm-cost 0.05
 
+# optional localhost dashboard of failure clusters, diffs, and eval export
+bun src/cli.ts ui --in .tracekit --no-open
+
 # detector precision/recall benchmark (JSON)
 bun run benchmark:detectors
 
@@ -159,6 +163,7 @@ Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `-
 | --- | --- |
 | `tracekit ingest` | Discover local sessions, normalize them to ATIF v2.0, and write `.tracekit/` |
 | `tracekit report` | Cluster deterministic failure modes and wasted tokens/cost |
+| `tracekit ui` | Serve a localhost-only failure-cluster dashboard with edit/retry diffs and redacted eval export |
 | `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, eval/SFT/DPO JSONL, or Harbor task directories |
 | `tracekit search` | Full-text search the local SQLite/FTS5 index; JSON and redacted by default |
 | `tracekit rebuild-index` | Rebuild `.tracekit/index.sqlite` from stored ATIF session files |
@@ -172,7 +177,7 @@ Common flags:
 | `--path` | `ingest`, `hook` | Explicit session file or directory; repeatable for `ingest` |
 | `--harness` | `ingest`, `report`, `export`, `hook` | Limit to `claude-code`, `codex-cli`, `pi`, `opencode`, `cursor`, or `devin` |
 | `--out` | `ingest`, `export`, `hook` | Store directory or export path |
-| `--in` | `report`, `export`, `search`, `rebuild-index` | Store directory or ATIF export |
+| `--in` | `report`, `export`, `search`, `rebuild-index`, `ui` | Store directory or ATIF export |
 | `--timeout-ms` / `--feedback` / `--max-retries` | `hook` | Time budget, opt-in continuation, and loop-guard retry cap |
 | `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
 | `--harbor-out` | `export` | Materialize Harbor task directories from `--format evals` |
@@ -181,11 +186,12 @@ Common flags:
 | `--since` / `--until` | `report`, `export` | Filter by session time |
 | `--only-failures` | `export` | Keep sessions with at least one matching finding |
 | `--check-redaction` | `export` | Scan an existing export; non-zero if residual sensitive data remains |
-| `--no-redact` | `report`, `export` | Emit raw text |
+| `--no-redact` | `report`, `export`, `hook`, `ui` | Emit raw text |
 | `--name-clusters` | `report` | Opt-in LLM pass that adds `label` and `summary` to existing clusters |
 | `--llm-provider` / `--llm-model` / `--llm-endpoint` | `report` | Naming provider (`openai`, `anthropic`, `ollama`), model, and HTTP endpoint; requires `--name-clusters` |
 | `--max-llm-tokens` / `--max-llm-cost` | `report` | Token and USD caps for `--name-clusters` (defaults 100000 and $0.25) |
 | `--llm-timeout-ms` / `--llm-cache` | `report` | Per-call timeout and local cache path for `--name-clusters` |
+| `--port` / `--host` / `--no-open` | `ui` | Bind address (`127.0.0.1` by default), port, and whether to open a browser |
 | `--json` | all | Machine-readable errors on stderr |
 | `--strict` / `--replace` / `--concurrency` | `ingest` | Fail on skips, rewrite the store, bound parallel loads |
 
@@ -240,16 +246,19 @@ native sessions  →  harness adapters  →  normalized trajectories
                           pure TS detectors  →  clustered reports
                                          ↓
                           redactor  →  ATIF / eval JSONL export
+                                         ↓
+                          optional `tracekit ui` (localhost only)
 ```
 
 ## Privacy
 
-Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
+Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports, exports, and the `tracekit ui` dashboard are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, pi, opencode, Cursor, and Devin into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
 - **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
+- **`tracekit ui`** is optional and lazy-loaded. It binds to `127.0.0.1`, prints a local URL that includes a one-time access token, serves a self-contained page with no CDNs or third-party scripts, ranks failure clusters by frequency and wasted tokens or cost, shows diffs of failing or thrashing edits, and can export selected clusters as redacted `tracekit.eval.v1` cases. It is not a session viewer. Adapters, reports, and exports work without it.
 
 ## Ingest scale benchmark
 

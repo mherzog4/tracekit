@@ -103,6 +103,9 @@ const ENV_CONTENT_KEYS = new Set([
   "stdout",
   "output",
   "outputText",
+  "before",
+  "after",
+  "unified",
 ]);
 
 const TEXT_RULES: TextRule[] = [
@@ -319,7 +322,7 @@ function findEnvFileValues(
 ): Array<{ start: number; end: number; replacement: string }> {
   if (!options.force && !looksLikeEnvFile(text)) return [];
   const matches: Array<{ start: number; end: number; replacement: string }> = [];
-  const lineRe = /^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*/gm;
+  const lineRe = /^([+\- ]?[ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*/gm;
   let match: RegExpExecArray | null;
   while ((match = lineRe.exec(text)) !== null) {
     const valueStart = match.index + match[0].length;
@@ -542,13 +545,13 @@ function looksLikeEnvFile(text: string): boolean {
   const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
   if (lines.length < 2) return false;
   const assignments = lines.filter((line) =>
-    /^[ \t]*(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=/.test(line),
+    /^[+\- ]?[ \t]*(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=/.test(line),
   );
   return assignments.length >= 2 && assignments.length / lines.length >= 0.6;
 }
 
 function hasEnvAssignments(text: string): boolean {
-  return /^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/m.test(text);
+  return /^[+\- ]?[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/m.test(text);
 }
 
 function readEnvValue(text: string, start: number): { raw: string; end: number } {
