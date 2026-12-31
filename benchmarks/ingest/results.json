@@ -1,0 +1,23 @@
+{
+  "command": "benchmark:ingest",
+  "generated_sessions": 200,
+  "large_sessions": 5,
+  "memory_budget_mb": 512,
+  "bun": {
+    "runtime": "bun",
+    "sessions": 200,
+    "elapsed_ms": 1133,
+    "max_rss_mb": 176.9,
+    "budget_mb": 512,
+    "ok": true
+  },
+  "node": {
+    "runtime": "node",
+    "sessions": 200,
+    "elapsed_ms": 928,
+    "max_rss_mb": 135.5,
+    "budget_mb": 512,
+    "ok": true
+  },
+  "passed": true
+}

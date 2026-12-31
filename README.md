@@ -34,6 +34,8 @@ bun src/cli.ts ingest --out .tracekit
 
 # clustered failure report (redacted by default)
 bun src/cli.ts report --in .tracekit --format json
+bun src/cli.ts report --in .tracekit --format table
+bun src/cli.ts report --in .tracekit --format ndjson
 bun src/cli.ts report --in .tracekit --format md
 
 # detector precision/recall benchmark (JSON)
@@ -50,6 +52,35 @@ bun src/cli.ts export --in trajectories.atif.jsonl --check-redaction
 ```
 
 Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to print or export raw text.
+
+Ingest merges into an existing store by default. Use `--replace` to rewrite the index from the current run, `--concurrency N` to bound parallel session loads, and `--strict` to fail when any session is skipped. `--verbose` includes per-session diagnostics; the default ingest output is a summary.
+
+`report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 2 | Invalid usage or flags |
+| 3 | Missing input: nonexistent `--path`, empty discovery, or missing store |
+| 4 | Invalid data, including `--strict` ingest skips and failed validation |
+| 5 | Partial success: some sessions were skipped and the rest were saved |
+| 1 | Unexpected failure |
+
+With `--json`, failures write a structured error object to stderr and leave stdout empty.
+
+## Wasted tokens and cost
+
+Reports include failure counts, wasted tokens, and wasted USD by failure mode, harness, and model, plus a cross-harness total. Costs use harness-reported values when present and otherwise a versioned offline price table (`src/report/prices.ts`, override with `--price-table`). Output separates `reported_usd`, `estimated_usd`, and unknown cost. Unknown cost is never treated as zero.
+
+Attribution rules:
+
+- A step is wasted when at least one finding references it.
+- Overlapping findings on the same step count that step once in the overall total.
+- Per failure-mode rows may share a step; the cross-harness total still counts it once.
+- Fork-prefix steps copied onto a child trajectory (`originalTrajectoryId`) are counted only on the original trajectory.
+- Findings with no step ids attribute the trajectory's non-prefix steps.
 
 The npm CLI bundle is Node 22+ compatible:
 
@@ -84,7 +115,11 @@ Ingest stores original, unredacted sessions in `.tracekit/` with private file pe
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, and pi into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
-- **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl`).
+- **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files.
+
+## Ingest scale benchmark
+
+`bun run benchmark:ingest` generates 200 sessions, including several large ones, then runs ingest with both `bun src/cli.ts` and `node dist/cli.js`. The documented memory budget is 512 MiB RSS. Results are written to `benchmarks/ingest/results.json`.
 
 ### Default discovery
 

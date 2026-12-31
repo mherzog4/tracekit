@@ -1,26 +1,51 @@
 import { Args, Command, Options } from "@effect/cli";
-import { FileSystem } from "@effect/platform";
 import { Console, Effect, Option } from "effect";
 import { readFile, stat } from "node:fs/promises";
-import { loadDiscoveredSessions } from "../adapters/load";
 import { collectReferencedBlobs, writeAtifTarZst } from "../atif/archive";
-import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../atif/document";
+import { sessionsToAtifJsonl } from "../atif/document";
 import { loadAtifSessions, looksLikeAtifJsonl, readAtifInput, validateAtifInput } from "../atif/load";
 import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
 import { sessionsToEvalJsonl } from "../export/evals";
-import type { HarnessName, NormalizedSession } from "../model/types";
+import { runIngest } from "../ingest/pipeline";
+import { writeFileAtomic } from "../io/atomic";
+import { DETECTOR_IDS, type DetectorId, type HarnessName, type NormalizedSession, type Severity } from "../model/types";
 import { redactJsonl, redactValue, scanJsonl, summarizeHits } from "../redact/redact";
-import { buildReport, renderMarkdown } from "../report/report";
-import { readStore, uniqueSessions, writeStore } from "../store/store";
+import { filterSessions, type SessionFilter } from "../report/filter";
+import { DEFAULT_PRICE_TABLE, parsePriceTable, type PriceTable } from "../report/prices";
+import { buildReport, renderMarkdown, renderNdjson, renderTable } from "../report/report";
+import { readStore } from "../store/store";
+import {
+  EXIT,
+  emptyDiscoveryError,
+  formatError,
+  invalidDataError,
+  isTracekitError,
+  missingStoreError,
+  toTracekitError,
+  TracekitError,
+  usageError,
+} from "./errors";
 
-const harnessOption = Options.choice("harness", ["claude-code", "codex-cli", "pi"] as const).pipe(
-  Options.optional,
-);
+const harnessChoice = ["claude-code", "codex-cli", "pi"] as const;
+const severityChoice = ["low", "medium", "high", "critical"] as const;
+const detectorChoice = DETECTOR_IDS;
+
+const harnessOption = Options.choice("harness", harnessChoice).pipe(Options.optional);
 const pathOption = Options.text("path").pipe(Options.repeated);
 const outOption = Options.text("out").pipe(Options.withDefault(".tracekit"));
 const inOption = Options.text("in").pipe(Options.withDefault(".tracekit"));
+const jsonOption = Options.boolean("json").pipe(Options.withDefault(false));
+const quietOption = Options.boolean("quiet").pipe(Options.withDefault(false));
+const progressOption = Options.boolean("progress").pipe(Options.withDefault(false));
+
+const detectorOption = Options.choice("detector", detectorChoice).pipe(Options.repeated);
+const severityOption = Options.choice("severity", severityChoice).pipe(Options.repeated);
+const modelOption = Options.text("model").pipe(Options.repeated);
+const sinceOption = Options.text("since").pipe(Options.optional);
+const untilOption = Options.text("until").pipe(Options.optional);
+const priceTableOption = Options.text("price-table").pipe(Options.optional);
 
 export const ingestCommand = Command.make(
   "ingest",
@@ -28,59 +53,45 @@ export const ingestCommand = Command.make(
     harness: harnessOption,
     path: pathOption,
     out: outOption,
+    concurrency: Options.integer("concurrency").pipe(Options.withDefault(4)),
+    strict: Options.boolean("strict").pipe(Options.withDefault(false)),
+    replace: Options.boolean("replace").pipe(Options.withDefault(false)),
+    verbose: Options.boolean("verbose").pipe(Options.withDefault(false)),
+    json: jsonOption,
+    quiet: quietOption,
+    progress: progressOption,
   },
-  ({ harness, path, out }) =>
-    Effect.gen(function* () {
-      const discovered = yield* Effect.tryPromise({
-        try: () =>
-          loadDiscoveredSessions({
-            harnesses: Option.isSome(harness) ? [harness.value as HarnessName] : undefined,
-            paths: path.length > 0 ? [...path] : undefined,
-          }),
-        catch: (error) => new Error(`ingest failed: ${String(error)}`),
+  (opts) =>
+    runCli(opts.json, async () => {
+      if (opts.concurrency < 1) throw usageError("--concurrency must be >= 1");
+      const summary = await runIngest({
+        harnesses: Option.isSome(opts.harness) ? [opts.harness.value as HarnessName] : undefined,
+        paths: opts.path.length > 0 ? [...opts.path] : undefined,
+        out: opts.out,
+        concurrency: opts.concurrency,
+        strict: opts.strict,
+        replace: opts.replace,
+        verbose: opts.verbose,
+        onProgress:
+          opts.quiet || !opts.progress
+            ? undefined
+            : (done, total, path) => {
+                process.stderr.write(`ingest ${done}/${total} ${path}\n`);
+              },
       });
-      const sessions = uniqueSessions(discovered);
-      const files = new Map<string, string>();
-      for (const session of sessions) {
-        const jsonl = sessionToAtifJsonl(session, runDetectors(session));
-        const validated = validateAtifJsonl(jsonl, { strict: true });
-        if (!validated.ok) {
-          return yield* Effect.fail(
-            new Error(
-              `ATIF validation failed for ${session.sessionId}: ${validated.issues[0]?.message ?? "unknown"}`,
-            ),
+      if (summary.session_count === 0 && summary.skipped_count === 0) {
+        throw emptyDiscoveryError();
+      }
+      await ConsoleLog(JSON.stringify(summary, null, 2));
+      if (summary.skipped_count > 0) {
+        process.exitCode = opts.strict ? EXIT.invalidData : EXIT.partial;
+        if (opts.strict) {
+          throw invalidDataError(
+            `strict ingest skipped ${summary.skipped_count} session(s)`,
+            { skipped: summary.skipped },
           );
         }
-        files.set(session.sessionId, jsonl);
       }
-      const index = yield* Effect.tryPromise({
-        try: () => writeStore(out, sessions, files),
-        catch: (error) => new Error(`failed to write store: ${String(error)}`),
-      });
-      yield* Console.log(
-        JSON.stringify(
-          {
-            ok: true,
-            command: "ingest",
-            out,
-            session_count: sessions.length,
-            sessions: index.sessions.map((entry) => {
-              const session = sessions.find((item) => item.sessionId === entry.session_id);
-              return {
-                ...entry,
-                diagnostics: session?.diagnostics ?? {
-                  tornFinalLine: false,
-                  skippedBlank: 0,
-                  skippedMalformed: 0,
-                  warnings: [],
-                },
-              };
-            }),
-          },
-          null,
-          2,
-        ),
-      );
     }),
 );
 
@@ -88,18 +99,31 @@ export const reportCommand = Command.make(
   "report",
   {
     in: inOption,
-    format: Options.choice("format", ["md", "json"] as const).pipe(Options.withDefault("json" as const)),
+    format: Options.choice("format", ["md", "json", "table", "ndjson"] as const).pipe(
+      Options.withDefault("json" as const),
+    ),
     noRedact: Options.boolean("no-redact").pipe(Options.withDefault(false)),
+    harness: harnessOption,
+    detector: detectorOption,
+    severity: severityOption,
+    model: modelOption,
+    since: sinceOption,
+    until: untilOption,
+    priceTable: priceTableOption,
+    json: jsonOption,
+    quiet: quietOption,
   },
-  ({ in: input, format, noRedact }) =>
-    Effect.gen(function* () {
-      const sessions = yield* loadSessions(input);
-      const report = noRedact ? buildReport(sessions) : redactValue(buildReport(sessions));
-      if (format === "md") {
-        yield* Console.log(renderMarkdown(report));
-      } else {
-        yield* Console.log(JSON.stringify(report, null, 2));
-      }
+  (opts) =>
+    runCli(opts.json || opts.format === "json" || opts.format === "ndjson", async () => {
+      const table = await loadPriceTable(opts.priceTable);
+      const sessions = await loadSessions(opts.in);
+      const filtered = filterSessions(sessions, runDetectors, toFilter(opts));
+      const report = buildReport(filtered.sessions, undefined, table);
+      const visible = opts.noRedact ? report : redactValue(report);
+      if (opts.format === "md") await ConsoleLog(renderMarkdown(visible));
+      else if (opts.format === "table") await ConsoleLog(renderTable(visible));
+      else if (opts.format === "ndjson") await ConsoleLog(renderNdjson(visible).trimEnd());
+      else await ConsoleLog(JSON.stringify(visible, null, 2));
     }),
 );
 
@@ -111,37 +135,43 @@ export const exportCommand = Command.make(
     out: Options.text("out").pipe(Options.optional),
     noRedact: Options.boolean("no-redact").pipe(Options.withDefault(false)),
     checkRedaction: Options.boolean("check-redaction").pipe(Options.withDefault(false)),
+    onlyFailures: Options.boolean("only-failures").pipe(Options.withDefault(false)),
+    harness: harnessOption,
+    detector: detectorOption,
+    severity: severityOption,
+    model: modelOption,
+    since: sinceOption,
+    until: untilOption,
+    json: jsonOption,
+    quiet: quietOption,
   },
-  ({ in: input, format, out, noRedact, checkRedaction }) =>
-    Effect.gen(function* () {
-      if (checkRedaction) {
-        const result = yield* checkExistingExport(input);
-        yield* Console.log(JSON.stringify(result, null, 2));
-        if (!result.ok) {
-          yield* Effect.sync(() => {
-            process.exitCode = 1;
-          });
-        }
+  (opts) =>
+    runCli(opts.json, async () => {
+      if (opts.checkRedaction) {
+        const result = await checkExistingExport(opts.in);
+        await ConsoleLog(JSON.stringify(result, null, 2));
+        if (!result.ok) process.exitCode = EXIT.invalidData;
         return;
       }
-      if (Option.isNone(format)) {
-        return yield* Effect.fail(new Error("export requires --format atif|evals"));
+      if (Option.isNone(opts.format)) {
+        throw usageError("export requires --format atif|evals");
       }
-      const fs = yield* FileSystem.FileSystem;
-      const loaded = yield* loadExportInput(input);
-      const sessions = loaded.sessions;
-      const shouldRedact = !noRedact;
-      const archiveOut = Option.isSome(out) && out.value.endsWith(".atif.tar.zst");
+      const loaded = await loadExportInputPromise(opts.in);
+      const filtered = filterSessions(loaded.sessions, runDetectors, {
+        ...toFilter(opts),
+        onlyFailures: opts.onlyFailures,
+      });
+      const sessions = filtered.sessions;
+      const shouldRedact = !opts.noRedact;
+      const archiveOut = Option.isSome(opts.out) && opts.out.value.endsWith(".atif.tar.zst");
       let body = "";
-      if (format.value === "atif") {
+      if (opts.format.value === "atif") {
         body = sessionsToAtifJsonl(
           sessions.map((session) => ({ session, findings: runDetectors(session) })),
         );
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
-          return yield* Effect.fail(
-            new Error(`ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`),
-          );
+          throw invalidDataError(`ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`);
         }
       } else {
         body = sessionsToEvalJsonl(sessions);
@@ -149,7 +179,7 @@ export const exportCommand = Command.make(
       const redaction = shouldRedact ? redactJsonl(body) : { text: body, hits: [] };
       body = redaction.text;
       let blobs: ReturnType<typeof applyAtifPreviews>["blobs"] = [];
-      if (format.value === "atif") {
+      if (opts.format.value === "atif") {
         const preview = applyAtifPreviews(body, { archiveBlobs: archiveOut });
         body = preview.jsonl;
         blobs = preview.blobs;
@@ -162,24 +192,24 @@ export const exportCommand = Command.make(
         }
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
-          return yield* Effect.fail(
-            new Error(`redacted ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`),
+          throw invalidDataError(
+            `redacted ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`,
           );
         }
       }
-      if (Option.isSome(out)) {
+      if (Option.isSome(opts.out)) {
         if (archiveOut) {
           const archive = writeAtifTarZst(body, blobs);
-          yield* fs.writeFile(out.value, archive);
+          await writeFileAtomic(opts.out.value, archive, 0o600);
         } else {
-          yield* fs.writeFileString(out.value, body);
+          await writePrivateExport(opts.out.value, body);
         }
-        yield* Console.log(
+        await ConsoleLog(
           JSON.stringify({
             ok: true,
             command: "export",
-            format: format.value,
-            out: out.value,
+            format: opts.format.value,
+            out: opts.out.value,
             redacted: shouldRedact,
             session_count: sessions.length,
             archive: archiveOut,
@@ -187,7 +217,7 @@ export const exportCommand = Command.make(
           }),
         );
       } else {
-        yield* Console.log(body.endsWith("\n") ? body.slice(0, -1) : body);
+        await ConsoleLog(body.endsWith("\n") ? body.slice(0, -1) : body);
       }
     }),
 );
@@ -200,19 +230,13 @@ export const validateCommand = Command.make(
     maxDecompressedBytes: Options.integer("max-decompressed-bytes").pipe(Options.optional),
   },
   ({ file, json, maxDecompressedBytes }) =>
-    Effect.gen(function* () {
-      const loaded = yield* Effect.tryPromise({
-        try: () =>
-          readAtifInput(file, {
-            maxDecompressedBytes: Option.isSome(maxDecompressedBytes)
-              ? maxDecompressedBytes.value
-              : undefined,
-          }),
-        catch: (error) => new Error(`failed to read ${file}: ${String(error)}`),
+    runCli(json, async () => {
+      const loaded = await readAtifInput(file, {
+        maxDecompressedBytes: Option.isSome(maxDecompressedBytes) ? maxDecompressedBytes.value : undefined,
       });
       const result = validateAtifInput(loaded.jsonl);
       if (json) {
-        yield* Console.log(
+        await ConsoleLog(
           JSON.stringify(
             {
               ok: result.ok,
@@ -225,14 +249,14 @@ export const validateCommand = Command.make(
           ),
         );
       } else if (result.ok) {
-        yield* Console.log(`ok ${file} (${loaded.documentType ?? result.documentType ?? "unknown"})`);
+        await ConsoleLog(`ok ${file} (${loaded.documentType ?? result.documentType ?? "unknown"})`);
       } else {
         for (const issue of result.issues) {
-          yield* Console.log(`${file}:${issue.line}: ${issue.code}: ${issue.message}`);
+          await ConsoleLog(`${file}:${issue.line}: ${issue.code}: ${issue.message}`);
         }
       }
       if (!result.ok) {
-        return yield* Effect.fail(new Error(`ATIF validation failed for ${file}`));
+        throw invalidDataError(`ATIF validation failed for ${file}`);
       }
     }),
 );
@@ -241,18 +265,58 @@ export const rootCommand = Command.make("tracekit").pipe(
   Command.withSubcommands([ingestCommand, reportCommand, exportCommand, validateCommand]),
 );
 
-function loadSessions(input: string) {
+function runCli(json: boolean, fn: () => Promise<void>) {
   return Effect.tryPromise({
-    try: async () => (await loadExportInputPromise(input)).sessions,
-    catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
-  });
+    try: fn,
+    catch: (error) => error,
+  }).pipe(
+    Effect.catchAll((error) =>
+      Effect.sync(() => {
+        const traced = toTracekitError(error);
+        process.stderr.write(`${formatError(traced, json || wantsJsonErrors())}\n`);
+        process.exitCode = traced.exitCode;
+      }),
+    ),
+  );
 }
 
-function loadExportInput(input: string) {
-  return Effect.tryPromise({
-    try: () => loadExportInputPromise(input),
-    catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
-  });
+function wantsJsonErrors(): boolean {
+  return process.argv.includes("--json");
+}
+
+async function ConsoleLog(text: string): Promise<void> {
+  await Effect.runPromise(Console.log(text));
+}
+
+function toFilter(opts: {
+  harness: Option.Option<(typeof harnessChoice)[number]>;
+  detector: ReadonlyArray<(typeof detectorChoice)[number]>;
+  severity: ReadonlyArray<(typeof severityChoice)[number]>;
+  model: ReadonlyArray<string>;
+  since: Option.Option<string>;
+  until: Option.Option<string>;
+}): SessionFilter {
+  return {
+    harnesses: Option.isSome(opts.harness) ? [opts.harness.value as HarnessName] : undefined,
+    detectors: opts.detector.length > 0 ? ([...opts.detector] as DetectorId[]) : undefined,
+    severities: opts.severity.length > 0 ? ([...opts.severity] as Severity[]) : undefined,
+    models: opts.model.length > 0 ? [...opts.model] : undefined,
+    since: Option.isSome(opts.since) ? opts.since.value : undefined,
+    until: Option.isSome(opts.until) ? opts.until.value : undefined,
+  };
+}
+
+async function loadPriceTable(path: Option.Option<string>): Promise<PriceTable> {
+  if (Option.isNone(path)) return DEFAULT_PRICE_TABLE;
+  try {
+    return parsePriceTable(JSON.parse(await readFile(path.value, "utf8")));
+  } catch (error) {
+    throw usageError(`invalid --price-table ${path.value}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function loadSessions(input: string): Promise<NormalizedSession[]> {
+  return (await loadExportInputPromise(input)).sessions;
 }
 
 async function loadExportInputPromise(
@@ -263,39 +327,51 @@ async function loadExportInputPromise(
     return { sessions: await loadAtifSessions(input), blobs: loaded.blobs };
   }
   const info = await stat(input).catch(() => undefined);
-  if (info?.isFile()) {
+  if (!info) throw missingStoreError(input);
+  if (info.isFile()) {
     const text = await readFile(input, "utf8");
-    if (looksLikeAtifJsonl(text) || input.endsWith(".jsonl") || input.endsWith(".atif.jsonl") || input.endsWith(".atif-e.jsonl")) {
+    if (
+      looksLikeAtifJsonl(text) ||
+      input.endsWith(".jsonl") ||
+      input.endsWith(".atif.jsonl") ||
+      input.endsWith(".atif-e.jsonl")
+    ) {
       return { sessions: await loadAtifSessions(input), blobs: new Map() };
     }
   }
   return { sessions: await readStore(input), blobs: new Map() };
 }
 
-function checkExistingExport(input: string) {
-  return Effect.tryPromise({
-    try: async () => {
-      const info = await stat(input).catch(() => undefined);
-      if (!info) throw new Error(`export file not found: ${input}`);
-      if (info.isDirectory()) {
-        throw new Error("--check-redaction requires an ATIF export file, not a store directory");
-      }
-      const text =
-        input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")
-          ? (await readAtifInput(input)).jsonl
-          : await readFile(input, "utf8");
-      const findings = scanJsonl(text);
-      return {
-        ok: findings.length === 0,
-        command: "export" as const,
-        check_redaction: true,
-        in: input,
-        finding_count: findings.length,
-        findings,
-      };
-    },
-    catch: (error) => new Error(`redaction check failed: ${String(error)}`),
+async function checkExistingExport(input: string) {
+  const info = await stat(input).catch(() => undefined);
+  if (!info) throw missingStoreError(input);
+  if (info.isDirectory()) {
+    throw usageError("--check-redaction requires an ATIF export file, not a store directory");
+  }
+  const text =
+    input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")
+      ? (await readAtifInput(input)).jsonl
+      : await readFile(input, "utf8");
+  const findings = scanJsonl(text);
+  return {
+    ok: findings.length === 0,
+    command: "export" as const,
+    check_redaction: true,
+    in: input,
+    finding_count: findings.length,
+    findings,
+  };
+}
+
+async function writePrivateExport(path: string, body: string): Promise<void> {
+  const lines = body.endsWith("\n") ? body.slice(0, -1).split("\n") : body.split("\n");
+  const { writeStreamAtomic } = await import("../io/atomic");
+  await writeStreamAtomic(path, async (handle) => {
+    for (const line of lines) {
+      await handle.write(`${line}\n`);
+    }
   });
 }
 
 export type { NormalizedSession };
+export { isTracekitError, TracekitError };
