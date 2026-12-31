@@ -36,6 +36,7 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "check:detectors": "bun scripts/check-detector-purity.ts",
+    "check:docs": "bun scripts/check-docs.ts",
     "benchmark:detectors": "bun scripts/benchmark-detectors.ts",
     "benchmark:detectors:generate": "bun scripts/generate-detector-benchmark.ts",
     "benchmark:ingest": "bun run build:node && bun scripts/benchmark-ingest.ts",

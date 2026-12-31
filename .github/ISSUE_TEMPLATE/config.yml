@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security or redaction leak
+    url: https://github.com/mherzog4/tracekit/security/advisories/new
+    about: Report vulnerabilities and redaction leaks privately. Do not paste secrets or unredacted sessions into a public issue.
