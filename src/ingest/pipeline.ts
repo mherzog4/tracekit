@@ -9,7 +9,7 @@ import { sessionToAtifJsonl } from "../atif/document";
 import { validateAtifJsonl } from "../atif/validator";
 import { emptyDiscoveryError, invalidDataError } from "../cli/errors";
 import { DETECTOR_SET_VERSION, runDetectors } from "../detectors/index";
-import type { NormalizedSession, NormalizedTrajectory } from "../model/types";
+import type { Finding, HarnessName, NormalizedSession, NormalizedTrajectory } from "../model/types";
 import {
   filesFingerprintMatch,
   fingerprintSource,
@@ -296,6 +296,80 @@ export async function runRebuildIndex(dir: string): Promise<{ ok: true; command:
   await rebuildIndex(dir);
   const sessions = await readCachedSessions(dir);
   return { ok: true, command: "rebuild-index", in: dir, session_count: sessions.length };
+}
+
+export interface IngestOneResult {
+  session: NormalizedSession;
+  findings: Finding[];
+  updated: boolean;
+  unchanged: boolean;
+  sourcePath: string;
+  fingerprint: string;
+}
+
+/** Parse, detect, and persist a single session without rewriting the rest of the store. */
+export async function ingestOneSession(options: {
+  path: string;
+  out: string;
+  harness?: HarnessName;
+}): Promise<IngestOneResult> {
+  const discovered = await discoverSessionsDetailed({
+    paths: [options.path],
+    harnesses: options.harness ? [options.harness] : undefined,
+  });
+  const item = discovered.sessions[0];
+  if (!item) {
+    const skip = discovered.skipped[0];
+    throw new Error(skip?.message ?? `unrecognized session file: ${options.path}`);
+  }
+
+  const storeExists = await storePresent(options.out);
+  if (storeExists) await ensureIndex(options.out);
+
+  const fingerprint = await fingerprintSource(item.path, item.relatedPaths);
+  if (!fingerprint) throw new Error(`unreadable session file: ${item.path}`);
+
+  if (storeExists) {
+    const stored = (await listIndexedSources(options.out)).find((source) => source.path === item.path);
+    if (stored && fingerprintsMatch(fingerprint, stored)) {
+      const cached = await readCachedSession(options.out, stored.sessionId).catch(() => undefined);
+      if (cached) {
+        return {
+          session: cached.session,
+          findings: cached.findings,
+          updated: false,
+          unchanged: true,
+          sourcePath: item.path,
+          fingerprint: fingerprint.hash,
+        };
+      }
+    }
+  }
+
+  const loaded = await loadOne(item.harness, item.path, item.relatedPaths);
+  if (isCorruptEmptySession(loaded)) {
+    throw new Error(`corrupt session file: ${item.path}`);
+  }
+  const merged = storeExists ? await mergeStoredTrajectories(options.out, loaded) : loaded;
+  const findings = runDetectors(merged);
+  const jsonl = sessionToAtifJsonl(merged, findings);
+  const validated = validateAtifJsonl(jsonl, { strict: true });
+  if (!validated.ok) {
+    throw new Error(validated.issues[0]?.message ?? "ATIF validation failed");
+  }
+  const entry = await persistSession(options.out, merged, jsonl);
+  await withStoreLock(options.out, async () => {
+    await upsertIndexedSession(options.out, merged, findings, entry.file, [fingerprint]);
+    await commitIndex(options.out, [entry], { merge: true, locked: true });
+  });
+  return {
+    session: merged,
+    findings,
+    updated: true,
+    unchanged: false,
+    sourcePath: item.path,
+    fingerprint: fingerprint.hash,
+  };
 }
 
 async function prepareSources(
