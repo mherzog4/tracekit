@@ -200,24 +200,27 @@ function consolidateTrajectory(state: TrajectoryState): ConsolidatedTrajectory[]
   const linearized = linearize(state.events);
   const trunk = foldEvents(linearized.trunk, state.patch, false);
   const children = linearized.branches.map((branch, index) => {
-    const parentStepId = parentStepFor(trunk, branch.afterEventId);
-    const prefixSteps =
-      parentStepId !== undefined
-        ? trunk.steps.filter((step) => Number(step["step_id"]) <= parentStepId)
-        : [];
-    const folded = foldEvents(branch.events, state.patch, true, prefixSteps);
+    const prefixEvents = eventsThrough(linearized.trunk, branch.afterEventId);
+    const prefixFold = foldEvents(prefixEvents, state.patch, false);
+    const parentStepId = parentStepFor(prefixFold, branch.afterEventId);
+    const folded = foldEvents(branch.events, state.patch, true, prefixFold.steps);
     const parentReason = branch.reason ?? inferBranchReason(branch.events);
     const trajectoryId = uniqueChildId(state.trajectoryId, parentReason, index + 1, linearized.usedIds);
     linearized.usedIds.add(trajectoryId);
     const prefix = parentStepId ?? 0;
     const delta = prefix > 0;
+    const branchEventIds = new Set(branch.events.map((item) => item.record.event.event_id));
     for (const step of folded.steps) {
-      if (Number(step["step_id"]) <= prefix) {
+      if (Number(step["step_id"]) <= prefix && !stepTouchesEvents(step, branchEventIds)) {
         step["original_trajectory_id"] = state.trajectoryId;
         step["original_trajectory_reason"] = parentReason;
       }
     }
-    const steps = delta ? folded.steps.filter((step) => Number(step["step_id"]) > prefix) : folded.steps;
+    const steps = delta
+      ? folded.steps.filter(
+          (step) => Number(step["step_id"]) > prefix || stepTouchesEvents(step, branchEventIds),
+        )
+      : folded.steps;
     const childPatch = { ...state.patch };
     delete childPatch["status"];
     delete childPatch["error"];
@@ -412,13 +415,15 @@ function foldEvents(
       event.step?.source === "agent" &&
       !event.step.content &&
       !event.step.actions &&
-      (event.step.metrics || event.step.stop_reason)
+      (event.step.metrics || event.step.stop_reason) &&
+      !event.response_id
     ) {
       const target = current?.["source"] === "agent" ? current : [...steps].reverse().find((step) => step["source"] === "agent");
       if (target) {
-        if (event.step.metrics) target["metrics"] = mergeMetrics(target["metrics"], event.step.metrics as unknown as Json, event.response_id);
-        if (event.step.stop_reason) target["stop_reason"] = event.step.stop_reason;
-        target["end_time"] = maxTime(target["end_time"], event.timestamp);
+        mergeEventIntoStep(target, item, actionsById);
+      } else {
+        const step = openAgent(item);
+        mergeEventIntoStep(step, item, actionsById);
       }
       continue;
     }
@@ -472,7 +477,13 @@ function mergeEventIntoStep(step: Json, item: StreamEvent, actionsById: Map<stri
       step["content"] = foldContent(asArray(step["content"]), asArray(incoming["content"]));
     }
     if (incoming["actions"]) {
-      step["actions"] = upsertActions(asArray(step["actions"]), asArray(incoming["actions"]), event.event_id, actionsById);
+      step["actions"] = upsertActions(
+        asArray(step["actions"]),
+        asArray(incoming["actions"]),
+        event.event_id,
+        event.timestamp,
+        actionsById,
+      );
     }
     if (incoming["metrics"]) {
       step["metrics"] = mergeMetrics(step["metrics"], incoming["metrics"] as Json, event.response_id);
@@ -480,6 +491,28 @@ function mergeEventIntoStep(step: Json, item: StreamEvent, actionsById: Map<stri
     if (incoming["stop_reason"]) step["stop_reason"] = incoming["stop_reason"];
     if (incoming["compaction"]) step["compaction"] = incoming["compaction"];
     if (incoming["model"]) step["model"] = incoming["model"];
+    if (incoming["citations"]) {
+      step["citations"] = [...asArray(step["citations"]), ...asArray(incoming["citations"])];
+    }
+    for (const key of [
+      "error",
+      "extensions",
+      "modified_fields",
+      "agent_name",
+      "original_trajectory_id",
+      "original_trajectory_reason",
+    ]) {
+      if (incoming[key] !== undefined) step[key] = incoming[key];
+    }
+    if (typeof incoming["start_time"] === "string") {
+      step["start_time"] =
+        typeof step["start_time"] === "string" && Date.parse(String(step["start_time"])) <= Date.parse(incoming["start_time"])
+          ? step["start_time"]
+          : incoming["start_time"];
+    }
+    if (typeof incoming["end_time"] === "string") {
+      step["end_time"] = maxTime(step["end_time"], incoming["end_time"]);
+    }
   }
   if (event.action) {
     const actionId = event.action.action_id;
@@ -512,7 +545,24 @@ function mergeAction(target: Json, incoming: Json, eventId: string, timestamp: s
   if (incoming["canonical"]) {
     target["canonical"] = mergeCanonical(target["canonical"], incoming["canonical"]);
   }
-  for (const key of ["approval", "error", "extensions", "arguments", "name", "type", "metrics", "model"]) {
+  for (const key of [
+    "approval",
+    "error",
+    "extensions",
+    "modified_fields",
+    "arguments",
+    "name",
+    "type",
+    "metrics",
+    "model",
+    "executor",
+    "environment_name",
+    "parent_action_id",
+    "task_id",
+    "task_detached",
+    "uri",
+    "start_time",
+  ]) {
     if (incoming[key] !== undefined) target[key] = incoming[key];
   }
   if (incoming["error"] || incoming["errored"] === true) target["errored"] = true;
@@ -612,6 +662,13 @@ function fillContentType(part: Json): Json {
 function fillCanonicalType(canonical: unknown): unknown {
   if (!canonical || typeof canonical !== "object") return canonical;
   const obj = { ...(canonical as Json) };
+  const multi = asObject(obj["multi"]);
+  if (multi && Array.isArray(multi["actions"])) {
+    obj["multi"] = {
+      ...multi,
+      actions: multi["actions"].map((action) => fillCanonicalType(action)),
+    };
+  }
   if (typeof obj["type"] === "string") return obj;
   const variants = [
     "multi",
@@ -843,6 +900,7 @@ function upsertActions(
   existing: Json[],
   incoming: Json[],
   eventId: string,
+  timestamp: string,
   actionsById: Map<string, Json>,
 ): Json[] {
   const out = existing.map((action) => action);
@@ -851,7 +909,7 @@ function upsertActions(
     if (!id) continue;
     const found = actionsById.get(id);
     if (found) {
-      mergeAction(found, action, eventId, "");
+      mergeAction(found, action, eventId, timestamp);
     } else {
       const created = { ...action, event_ids: [eventId] };
       out.push(created);
@@ -859,6 +917,22 @@ function upsertActions(
     }
   }
   return out;
+}
+
+function eventsThrough(events: StreamEvent[], afterEventId?: string): StreamEvent[] {
+  if (!afterEventId) return [];
+  const index = events.findIndex((item) => item.record.event.event_id === afterEventId);
+  return index >= 0 ? events.slice(0, index + 1) : [];
+}
+
+function stepTouchesEvents(step: Json, eventIds: Set<string>): boolean {
+  const ids = Array.isArray(step["event_ids"]) ? (step["event_ids"] as string[]) : [];
+  if (ids.some((id) => eventIds.has(id))) return true;
+  for (const action of asArray(step["actions"])) {
+    const actionIds = Array.isArray(action["event_ids"]) ? (action["event_ids"] as string[]) : [];
+    if (actionIds.some((id) => eventIds.has(id))) return true;
+  }
+  return false;
 }
 
 function currentResponseId(step: Json, stepsByResponse: Map<string, Json>): string | undefined {

@@ -93,6 +93,10 @@ describe("ATIF round-trip and canonical overlays", () => {
     const overlay = inferCanonical("mcp__filesystem__read_file", { path: "README.md" });
     expect(overlay?.type).toBe("file_read");
     expect(overlay?.mcp).toEqual({ server_name: "filesystem", tool_name: "read_file" });
+    const moved = inferCanonical("apply_patch", {
+      input: ["*** Begin Patch", "*** Update File: old.ts", "*** Move to: new.ts", "*** End Patch"].join("\n"),
+    });
+    expect(moved?.file_move).toEqual({ source: "old.ts", destination: "new.ts" });
   });
 });
 
@@ -107,6 +111,45 @@ describe("ATIF events consolidation", () => {
     expect(consolidated).toContain("1 passed in 0.12s");
     const sessions = sessionsFromAtifJsonl(events);
     expect(sessions[0]?.trajectories.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("keeps displaced tool results, nested canonical types, and response metrics", () => {
+    const rewind = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e1","timestamp":"2026-10-30T18:00:01Z","step":{"source":"user","content":[{"text":"go"}]}}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e2","timestamp":"2026-10-30T18:00:02Z","response_id":"r1","step":{"source":"agent","content":[{"action_id":"call_1"}],"actions":[{"action_id":"call_1","name":"Bash","arguments":{"command":"echo a"}}],"stop_reason":"tools"}}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e3","timestamp":"2026-10-30T18:00:03Z","action":{"action_id":"call_1","output":[{"text":"result-a"}]}}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e4","branch":{"after_event_id":"e2","reason":"retry"},"timestamp":"2026-10-30T18:00:04Z","action":{"action_id":"call_1","output":[{"text":"result-b"}]}}}',
+    ].join("\n");
+    const consolidated = consolidateEventsJsonl(rewind, "2026-10-30T18:00:05Z");
+    expect(validateAtifJsonl(consolidated, { strict: true }).issues).toEqual([]);
+    expect(consolidated).toContain("result-a");
+    expect(consolidated).toContain("result-b");
+
+    const nested = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e1","timestamp":"2026-10-30T18:00:01Z","trajectory":{"agent":{"name":"demo"}}}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e2","timestamp":"2026-10-30T18:00:02Z","step":{"source":"agent","actions":[{"action_id":"m1","name":"multi","canonical":{"type":"multi","multi":{"actions":[{"file_read":{"path":"README.md"}}]}}}],"stop_reason":"tools"}}}',
+    ].join("\n");
+    const nestedOut = consolidateEventsJsonl(nested, "2026-10-30T18:00:03Z");
+    expect(validateAtifJsonl(nestedOut, { strict: true }).issues).toEqual([]);
+    expect(nestedOut).toContain('"type":"file_read"');
+
+    const metrics = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"events"}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e1","timestamp":"2026-10-30T18:00:01Z","step":{"source":"user","content":[{"text":"go"}]}}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e2","timestamp":"2026-10-30T18:00:02Z","response_id":"r1","step":{"source":"agent","metrics":{"input_tokens":40,"output_tokens":0}}}}',
+      '{"type":"event","trajectory_id":"t1","event":{"event_id":"e3","timestamp":"2026-10-30T18:00:03Z","response_id":"r1","step":{"source":"agent","content":[{"text":"done"}],"stop_reason":"completed"}}}',
+    ].join("\n");
+    const metricsOut = consolidateEventsJsonl(metrics, "2026-10-30T18:00:04Z");
+    expect(validateAtifJsonl(metricsOut, { strict: true }).issues).toEqual([]);
+    const agent = metricsOut
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line))
+      .find((row) => row.type === "step" && row.step.source === "agent");
+    expect(agent.step.metrics.input_tokens).toBe(40);
+    expect(agent.step.content[0].text).toBe("done");
   });
 });
 
@@ -161,6 +204,39 @@ describe("ATIF previews and archives", () => {
       expect(body).not.toContain("/home/alice/");
       expect(body).toContain("[REDACTED_API_KEY]");
     }
+  });
+
+  test("re-exports archive media blobs referenced by content sources", async () => {
+    const { createHash } = await import("node:crypto");
+    const { collectReferencedBlobs, readAtifTarZst, writeAtifTarZst } = await import("../src/atif/archive");
+    const image = Buffer.from("fake-png-bytes");
+    const hex = createHash("sha256").update(image).digest("hex");
+    const jsonl = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}',
+      '{"type":"trajectory","trajectory_id":"t1","trajectory":{"agent":{"name":"demo"},"step_count":1,"first_step_id":1}}',
+      JSON.stringify({
+        type: "step",
+        trajectory_id: "t1",
+        step: {
+          step_id: 1,
+          source: "user",
+          content: [{ type: "image", source: { digest: `urn:sha256:${hex}`, media_type: "image/png" } }],
+        },
+      }),
+    ].join("\n") + "\n";
+    const archive = writeAtifTarZst(jsonl, [
+      {
+        digest: `urn:sha256:${hex}`,
+        hex,
+        bytes: image,
+        mediaType: "image/png",
+        uri: `blobs/sha256/${hex.slice(0, 2)}/${hex}`,
+      },
+    ]);
+    const read = readAtifTarZst(archive);
+    const carried = collectReferencedBlobs(read.jsonl, read.blobs);
+    expect(carried).toHaveLength(1);
+    expect(Buffer.from(carried[0]!.bytes).equals(image)).toBe(true);
   });
 
   test("rejects unsafe archive paths and digest mismatches", () => {

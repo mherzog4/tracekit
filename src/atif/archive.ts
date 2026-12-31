@@ -68,27 +68,42 @@ export function readAtifTarZst(archive: Uint8Array, options: ArchiveReadOptions 
   };
 }
 
-export function hydrateAtifJsonl(jsonl: string, blobs: Map<string, Uint8Array>): string {
+export function hydrateAtifJsonl(
+  jsonl: string,
+  blobs: Map<string, Uint8Array>,
+  options: ArchiveReadOptions = {},
+): string {
   if (blobs.size === 0) return jsonl;
+  const max = options.maxDecompressedBytes ?? ATIF_ARCHIVE_MAX_DECOMPRESSED_BYTES;
+  const budget = { used: Buffer.byteLength(jsonl, "utf8"), max };
   const rawLines = jsonl.split(/\r?\n/);
   const trailing = rawLines[rawLines.length - 1] === "";
   const lines = trailing ? rawLines.slice(0, -1) : rawLines;
   const out = lines.map((line) => {
     if (line.trim() === "") return line;
     const parsed = JSON.parse(line) as unknown;
-    return JSON.stringify(hydrateValue(parsed, blobs));
+    const hydrated = JSON.stringify(hydrateValue(parsed, blobs, budget));
+    budget.used += Buffer.byteLength(hydrated, "utf8");
+    if (budget.used > max) {
+      throw new Error(`ATIF archive hydration exceeds size limit of ${max} bytes`);
+    }
+    return hydrated;
   });
   return out.join("\n") + (out.length > 0 ? "\n" : "");
 }
 
-function hydrateValue(value: unknown, blobs: Map<string, Uint8Array>): unknown {
-  if (Array.isArray(value)) return value.map((item) => hydrateValue(item, blobs));
+function hydrateValue(
+  value: unknown,
+  blobs: Map<string, Uint8Array>,
+  budget: { used: number; max: number },
+): unknown {
+  if (Array.isArray(value)) return value.map((item) => hydrateValue(item, blobs, budget));
   if (value === null || typeof value !== "object") return value;
   const obj = value as Record<string, unknown>;
   const modified = obj["modified_fields"];
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(obj)) {
-    next[key] = hydrateValue(child, blobs);
+    next[key] = hydrateValue(child, blobs, budget);
   }
   if (modified && typeof modified === "object" && !Array.isArray(modified)) {
     for (const [field, info] of Object.entries(modified as Record<string, unknown>)) {
@@ -105,10 +120,49 @@ function hydrateValue(value: unknown, blobs: Map<string, Uint8Array>): unknown {
       if (!bytes) {
         throw new Error(`missing blob ${digest}`);
       }
+      budget.used += bytes.byteLength;
+      if (budget.used > budget.max) {
+        throw new Error(`ATIF archive hydration exceeds size limit of ${budget.max} bytes`);
+      }
       restoreField(next, field, bytes, (blob as Record<string, unknown>)["media_type"]);
     }
   }
   return next;
+}
+
+export function collectReferencedBlobs(
+  jsonl: string,
+  blobs: Map<string, Uint8Array>,
+): BlobPayload[] {
+  const found = new Map<string, BlobPayload>();
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const obj = value as Record<string, unknown>;
+    const digest = obj["digest"];
+    if (typeof digest === "string" && digest.startsWith("urn:sha256:")) {
+      const hex = digest.slice("urn:sha256:".length);
+      const bytes = blobs.get(hex);
+      if (bytes && !found.has(hex)) {
+        found.set(hex, {
+          digest,
+          hex,
+          bytes,
+          mediaType: typeof obj["media_type"] === "string" ? obj["media_type"] : "application/octet-stream",
+          uri: `blobs/sha256/${hex.slice(0, 2)}/${hex}`,
+        });
+      }
+    }
+    for (const child of Object.values(obj)) visit(child);
+  };
+  for (const line of jsonl.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    visit(JSON.parse(line));
+  }
+  return [...found.values()];
 }
 
 function restoreField(

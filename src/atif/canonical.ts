@@ -86,7 +86,7 @@ export interface CanonicalAction {
   file_write?: { path: string; operation?: "create" | "edit" | "append"; scope?: string; diff?: string };
   file_search?: { query: string; directory?: string };
   file_list?: { directory: string; glob_pattern?: string };
-  file_move?: { source_path: string; destination_path: string };
+  file_move?: { source: string; destination: string };
   file_delete?: { path: string };
   search?: { query: string };
   web_fetch?: { url?: string };
@@ -335,7 +335,7 @@ function parsePatchOps(patch: string): CanonicalAction[] {
       const dest = path.includes(" -> ") ? path.split(" -> ").map((part) => part.trim()) : [path, path];
       ops.push({
         type: "file_move",
-        file_move: { source_path: dest[0] ?? path, destination_path: dest[1] ?? path },
+        file_move: { source: dest[0] ?? path, destination: dest[1] ?? path },
       });
     } else {
       const next = lines[i + 1] ?? "";
@@ -343,7 +343,7 @@ function parsePatchOps(patch: string): CanonicalAction[] {
       if (move?.[1]) {
         ops.push({
           type: "file_move",
-          file_move: { source_path: path, destination_path: move[1].trim() },
+          file_move: { source: path, destination: move[1].trim() },
         });
       } else {
         ops.push({ type: "file_write", file_write: { path, operation: "edit", scope: "workspace" } });

@@ -8,15 +8,15 @@ import { validateAtifJsonl, type ValidationResult } from "./validator";
 export async function readAtifInput(
   path: string,
   options: ArchiveReadOptions = {},
-): Promise<{ jsonl: string; documentType?: "events" | "trajectories" }> {
+): Promise<{ jsonl: string; documentType?: "events" | "trajectories"; blobs: Map<string, Uint8Array> }> {
   if (path.endsWith(".atif.tar.zst") || path.endsWith(".tar.zst")) {
     const bytes = await readFile(path);
     const archive = readAtifTarZst(bytes, options);
-    const jsonl = hydrateAtifJsonl(archive.jsonl, archive.blobs);
-    return { jsonl, documentType: sniffDocumentType(jsonl) };
+    const jsonl = hydrateAtifJsonl(archive.jsonl, archive.blobs, options);
+    return { jsonl, documentType: sniffDocumentType(jsonl), blobs: archive.blobs };
   }
   const jsonl = await readFile(path, "utf8");
-  return { jsonl, documentType: sniffDocumentType(jsonl) };
+  return { jsonl, documentType: sniffDocumentType(jsonl), blobs: new Map() };
 }
 
 export async function loadAtifSessions(

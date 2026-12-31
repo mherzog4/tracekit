@@ -2,7 +2,7 @@ import { Args, Command, Options } from "@effect/cli";
 import { FileSystem } from "@effect/platform";
 import { Console, Effect, Option } from "effect";
 import { loadDiscoveredSessions } from "../adapters/load";
-import { writeAtifTarZst } from "../atif/archive";
+import { collectReferencedBlobs, writeAtifTarZst } from "../atif/archive";
 import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../atif/document";
 import { loadAtifSessions, looksLikeAtifJsonl, readAtifInput, validateAtifInput } from "../atif/load";
 import { applyAtifPreviews } from "../atif/preview";
@@ -101,7 +101,8 @@ export const exportCommand = Command.make(
   ({ in: input, format, out, noRedact }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const sessions = yield* loadSessions(input);
+      const loaded = yield* loadExportInput(input);
+      const sessions = loaded.sessions;
       const shouldRedact = !noRedact;
       const archiveOut = Option.isSome(out) && out.value.endsWith(".atif.tar.zst");
       let body = "";
@@ -126,6 +127,13 @@ export const exportCommand = Command.make(
         const preview = applyAtifPreviews(body, { archiveBlobs: archiveOut });
         body = preview.jsonl;
         blobs = preview.blobs;
+        if (archiveOut && loaded.blobs.size > 0) {
+          const carried = collectReferencedBlobs(body, loaded.blobs);
+          const seen = new Set(blobs.map((blob) => blob.hex));
+          for (const blob of carried) {
+            if (!seen.has(blob.hex)) blobs.push(blob);
+          }
+        }
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
           return yield* Effect.fail(
@@ -208,22 +216,34 @@ export const rootCommand = Command.make("tracekit").pipe(
 
 function loadSessions(input: string) {
   return Effect.tryPromise({
-    try: async () => {
-      if (input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")) {
-        return loadAtifSessions(input);
-      }
-      const { readFile, stat } = await import("node:fs/promises");
-      const info = await stat(input).catch(() => undefined);
-      if (info?.isFile()) {
-        const text = await readFile(input, "utf8");
-        if (looksLikeAtifJsonl(text) || input.endsWith(".jsonl") || input.endsWith(".atif.jsonl") || input.endsWith(".atif-e.jsonl")) {
-          return loadAtifSessions(input);
-        }
-      }
-      return readStore(input);
-    },
+    try: async () => (await loadExportInputPromise(input)).sessions,
     catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
   });
+}
+
+function loadExportInput(input: string) {
+  return Effect.tryPromise({
+    try: () => loadExportInputPromise(input),
+    catch: (error) => new Error(`failed to load sessions: ${String(error)}`),
+  });
+}
+
+async function loadExportInputPromise(
+  input: string,
+): Promise<{ sessions: NormalizedSession[]; blobs: Map<string, Uint8Array> }> {
+  if (input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")) {
+    const loaded = await readAtifInput(input);
+    return { sessions: await loadAtifSessions(input), blobs: loaded.blobs };
+  }
+  const { readFile, stat } = await import("node:fs/promises");
+  const info = await stat(input).catch(() => undefined);
+  if (info?.isFile()) {
+    const text = await readFile(input, "utf8");
+    if (looksLikeAtifJsonl(text) || input.endsWith(".jsonl") || input.endsWith(".atif.jsonl") || input.endsWith(".atif-e.jsonl")) {
+      return { sessions: await loadAtifSessions(input), blobs: new Map() };
+    }
+  }
+  return { sessions: await readStore(input), blobs: new Map() };
 }
 
 export type { NormalizedSession };
