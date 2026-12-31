@@ -1,0 +1,283 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, smoke-test, and publish-dry-run without creating a release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.24.0
+          package-manager-cache: false
+      - name: Resolve version and dry-run mode
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          SHA=$(git rev-parse HEAD)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DRY_RUN="${{ inputs.dry_run }}"
+            echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" != "true" ]; then
+              if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+                echo "live releases must run from an existing v* tag" >&2
+                exit 1
+              fi
+              TAG="${GITHUB_REF_NAME#v}"
+              if [ "$TAG" != "$VERSION" ]; then
+                echo "tag $GITHUB_REF_NAME does not match package.json version $VERSION" >&2
+                exit 1
+              fi
+            fi
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+            TAG="${GITHUB_REF_NAME#v}"
+            if [ "$TAG" != "$VERSION" ]; then
+              echo "tag $GITHUB_REF_NAME does not match package.json version $VERSION" >&2
+              exit 1
+            fi
+          fi
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Test
+        run: bun test
+      - name: Detector purity
+        run: bun run check:detectors
+      - name: Detector precision/recall benchmark
+        run: bun run benchmark:detectors
+      - name: Build Node CLI and library
+        run: bun run build:node && bun run build:lib
+      - name: npm pack dry-run
+        run: npm pack --dry-run
+      - name: Tarball smoke on Node and Bun
+        run: bun run smoke:pack
+
+  binaries:
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: darwin-arm64
+          - os: macos-15-intel
+            target: darwin-x64
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Compile, smoke-test, and checksum native binary
+        run: bun scripts/package-release-binary.ts --target ${{ matrix.target }} --out artifacts
+      - uses: actions/upload-artifact@v5
+        with:
+          name: binary-${{ matrix.target }}
+          path: |
+            artifacts/tracekit-${{ matrix.target }}.tar.gz
+            artifacts/tracekit-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+
+  publish-npm:
+    needs: [verify, binaries]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.24.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Build publish artifacts
+        run: bun run build:node && bun run build:lib
+      - name: Dry-run npm publish
+        if: needs.verify.outputs.dry_run == 'true'
+        run: npm publish --dry-run --access public
+      - name: Publish to npm with provenance
+        if: needs.verify.outputs.dry_run != 'true'
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  github-release:
+    needs: [verify, binaries, publish-npm]
+    if: needs.verify.outputs.dry_run != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum tracekit-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ needs.verify.outputs.version }}"
+          SHA="${{ needs.verify.outputs.sha }}"
+          TAG="v${VERSION}"
+          TAG_SHA=$(git rev-list -n 1 "$TAG")
+          if [ "$TAG_SHA" != "$SHA" ]; then
+            echo "tag $TAG points at $TAG_SHA, expected build SHA $SHA" >&2
+            exit 1
+          fi
+          PREV=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          {
+            echo "TraceKit ${VERSION}"
+            echo
+            echo "## Install"
+            echo
+            echo '```bash'
+            echo "npx @tracekit/cli --help"
+            echo "npm install -g @tracekit/cli"
+            echo "brew tap mherzog4/tracekit https://github.com/mherzog4/tracekit.git"
+            echo "brew install tracekit"
+            echo '```'
+            echo
+            echo "## Changelog"
+            echo
+            if [ -n "$PREV" ]; then
+              git log --pretty=format:'- %s (%h)' "$PREV"..HEAD
+            else
+              git log --pretty=format:'- %s (%h)'
+            fi
+            echo
+          } > RELEASE_NOTES.md
+          gh release create "$TAG" \
+            --verify-tag \
+            --target "$SHA" \
+            --title "TraceKit ${VERSION}" \
+            --notes-file RELEASE_NOTES.md \
+            artifacts/tracekit-darwin-arm64.tar.gz \
+            artifacts/tracekit-darwin-x64.tar.gz \
+            artifacts/tracekit-linux-arm64.tar.gz \
+            artifacts/tracekit-linux-x64.tar.gz \
+            artifacts/SHA256SUMS
+
+  homebrew:
+    needs: [verify, binaries, publish-npm, github-release]
+    if: |
+      always() &&
+      needs.verify.result == 'success' &&
+      needs.binaries.result == 'success' &&
+      needs.publish-npm.result == 'success' &&
+      (needs.verify.outputs.dry_run == 'true' || needs.github-release.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          path: build
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: tap
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate Homebrew formula
+        run: |
+          cd artifacts
+          sha256sum tracekit-*.tar.gz > SHA256SUMS
+          cd ..
+          mkdir -p tap/Formula
+          bun build/scripts/generate-homebrew-formula.ts \
+            --version "${{ needs.verify.outputs.version }}" \
+            --checksums artifacts/SHA256SUMS \
+            --out tap/Formula/tracekit.rb
+          ruby -c tap/Formula/tracekit.rb
+      - name: Upload dry-run formula
+        if: needs.verify.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: homebrew-formula
+          path: tap/Formula/tracekit.rb
+      - name: Open formula pull request
+        if: needs.verify.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ needs.verify.outputs.version }}"
+          BRANCH="homebrew/v${VERSION}"
+          cd tap
+          if git diff --quiet -- Formula/tracekit.rb; then
+            echo "formula already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add Formula/tracekit.rb
+          git commit -m "Update Homebrew formula for v${VERSION}"
+          git push --force-with-lease origin "HEAD:${BRANCH}"
+          if gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number' | grep -q '[0-9]'; then
+            echo "formula pull request already open"
+            exit 0
+          fi
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Update Homebrew formula for v${VERSION}" \
+            --body "Updates Formula/tracekit.rb with the checksummed native binaries from the v${VERSION} GitHub Release."

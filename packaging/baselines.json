@@ -1,0 +1,12 @@
+{
+  "cliJsBytes": 1562249,
+  "indexJsBytes": 1149394,
+  "cliJsBytesMax": 2200000,
+  "indexJsBytesMax": 1600000,
+  "sizeRegressionRatio": 1.4,
+  "nodeHelpMs": 152,
+  "bunHelpMs": 130,
+  "binaryHelpMs": 150,
+  "startupMsMax": 1000,
+  "startupRegressionRatio": 3
+}
