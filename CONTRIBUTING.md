@@ -44,6 +44,7 @@ bun run build:lib
 | `src/redact/` | Secret, PII, and path redaction |
 | `src/report/`, `src/export/` | Reports and ATIF / eval exports |
 | `src/llm/` | Opt-in `--name-clusters` naming pass; unused by default reports |
+| `src/ui/` | Optional localhost failure-cluster dashboard |
 | `test/fixtures/` | Anonymized harness fixtures |
 | `benchmarks/detectors/` | Labeled detector precision/recall cases |
 
