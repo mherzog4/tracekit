@@ -105,6 +105,11 @@ bun src/cli.ts report --in .tracekit --format table
 bun src/cli.ts report --in .tracekit --format ndjson
 bun src/cli.ts report --in .tracekit --format md
 
+# optional human-readable cluster names (opt-in; default reports stay local and free)
+# TRACEKIT_LLM_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY as required by the provider
+bun src/cli.ts report --in .tracekit --name-clusters --llm-provider ollama --llm-model llama3.2
+bun src/cli.ts report --in .tracekit --name-clusters --llm-provider openai --llm-model gpt-4o-mini --max-llm-tokens 8000 --max-llm-cost 0.05
+
 # detector precision/recall benchmark (JSON)
 bun run benchmark:detectors
 
@@ -128,6 +133,10 @@ Ingest merges into an existing store by default and reparses only new or changed
 Search the local index with `tracekit search <query> --in .tracekit`. Search prints JSON and redacts by default. Existing stores migrate automatically; `tracekit rebuild-index --in .tracekit` rebuilds the SQLite/FTS5 cache from stored ATIF files.
 
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
+
+Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `--name-clusters` to add a short `label` and `summary` to each existing cluster. That pass never changes detector findings or cluster membership. Only redacted, size-limited cluster summaries are sent. Transcript text is treated as untrusted data, and model output is validated with `effect/Schema`. Results are cached by redacted summary hash plus provider, model, and endpoint. `--max-llm-tokens` and `--max-llm-cost` cap spend; usage is reported on the named report. Provider failure, timeout, budget exhaustion, or invalid output falls back to deterministic cluster names. Remote `--llm-endpoint` values must use HTTPS; HTTP is allowed only on loopback. `--llm-cache` must point at a TraceKit cache file, not an existing export.
+
+`--llm-provider` is `openai`, `anthropic`, or `ollama`. `--llm-model` and `--llm-endpoint` override the provider defaults (`gpt-4o-mini` / `https://api.openai.com/v1`, `claude-3-5-haiku-latest` / `https://api.anthropic.com`, `llama3.2` / `http://127.0.0.1:11434`). `--model` still filters sessions by the harness model and is unrelated to `--llm-model`. API keys come from `TRACEKIT_LLM_API_KEY`, or from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Local Ollama needs no key. HTTP endpoints are accepted only for loopback hosts so API keys and cluster summaries are not sent in the clear.
 
 ## CLI reference
 
@@ -156,6 +165,10 @@ Common flags:
 | `--only-failures` | `export` | Keep sessions with at least one matching finding |
 | `--check-redaction` | `export` | Scan an existing export; non-zero if residual sensitive data remains |
 | `--no-redact` | `report`, `export` | Emit raw text |
+| `--name-clusters` | `report` | Opt-in LLM pass that adds `label` and `summary` to existing clusters |
+| `--llm-provider` / `--llm-model` / `--llm-endpoint` | `report` | Naming provider (`openai`, `anthropic`, `ollama`), model, and HTTP endpoint; requires `--name-clusters` |
+| `--max-llm-tokens` / `--max-llm-cost` | `report` | Token and USD caps for `--name-clusters` (defaults 100000 and $0.25) |
+| `--llm-timeout-ms` / `--llm-cache` | `report` | Per-call timeout and local cache path for `--name-clusters` |
 | `--json` | all | Machine-readable errors on stderr |
 | `--strict` / `--replace` / `--concurrency` | `ingest` | Fail on skips, rewrite the store, bound parallel loads |
 
@@ -214,7 +227,7 @@ native sessions  →  harness adapters  →  normalized trajectories
 
 ## Privacy
 
-Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
+Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, pi, and opencode into a plain TypeScript session model.

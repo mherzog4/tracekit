@@ -29,6 +29,20 @@ import {
   type Severity,
 } from "../model/types";
 import { redactJsonl, redactValue, scanJsonl, summarizeHits } from "../redact/redact";
+import { InvalidClusterNameCacheError } from "../llm/cache";
+import {
+  defaultClusterNameCachePath,
+  defaultNameClustersOptions,
+  nameReportClusters,
+} from "../llm/name-clusters";
+import {
+  assertSafeEndpoint,
+  createHttpLlmProvider,
+  defaultEndpoint,
+  defaultModel,
+  resolveApiKey,
+} from "../llm/providers";
+import { LLM_PROVIDERS, type LlmProviderId } from "../llm/types";
 import { filterSessions, type SessionFilter } from "../report/filter";
 import { DEFAULT_PRICE_TABLE, parsePriceTable, type PriceTable } from "../report/prices";
 import { buildReport, renderMarkdown, renderNdjson, renderTable } from "../report/report";
@@ -129,6 +143,14 @@ export const reportCommand = Command.make(
     since: sinceOption,
     until: untilOption,
     priceTable: priceTableOption,
+    nameClusters: Options.boolean("name-clusters").pipe(Options.withDefault(false)),
+    llmProvider: Options.choice("llm-provider", LLM_PROVIDERS).pipe(Options.optional),
+    llmModel: Options.text("llm-model").pipe(Options.optional),
+    llmEndpoint: Options.text("llm-endpoint").pipe(Options.optional),
+    maxLlmTokens: Options.integer("max-llm-tokens").pipe(Options.optional),
+    maxLlmCost: Options.float("max-llm-cost").pipe(Options.optional),
+    llmTimeoutMs: Options.integer("llm-timeout-ms").pipe(Options.optional),
+    llmCache: Options.text("llm-cache").pipe(Options.optional),
     json: jsonOption,
     quiet: quietOption,
   },
@@ -138,7 +160,17 @@ export const reportCommand = Command.make(
       const loaded = await loadReportInput(opts.in);
       const filtered = filterSessions(loaded.sessions, loaded.findingsFor, toFilter(opts));
       const findings = filtered.sessions.flatMap((session) => loaded.findingsFor(session));
-      const report = buildReport(filtered.sessions, undefined, table, findings);
+      let report = buildReport(filtered.sessions, undefined, table, findings);
+      if (opts.nameClusters) {
+        try {
+          report = await nameReportClusters(report, await resolveNameClustersOptions(opts));
+        } catch (error) {
+          if (error instanceof InvalidClusterNameCacheError) throw usageError(error.message);
+          throw error;
+        }
+      } else if (hasLlmOnlyFlags(opts)) {
+        throw usageError("--llm-provider, --llm-model, --llm-endpoint, --max-llm-tokens, --max-llm-cost, --llm-timeout-ms, and --llm-cache require --name-clusters");
+      }
       const visible = opts.noRedact ? report : redactValue(report);
       if (opts.format === "md") await ConsoleLog(renderMarkdown(visible));
       else if (opts.format === "table") await ConsoleLog(renderTable(visible));
@@ -484,6 +516,84 @@ function toFilter(opts: {
     since: Option.isSome(opts.since) ? opts.since.value : undefined,
     until: Option.isSome(opts.until) ? opts.until.value : undefined,
   };
+}
+
+function hasLlmOnlyFlags(opts: {
+  llmProvider: Option.Option<LlmProviderId>;
+  llmModel: Option.Option<string>;
+  llmEndpoint: Option.Option<string>;
+  maxLlmTokens: Option.Option<number>;
+  maxLlmCost: Option.Option<number>;
+  llmTimeoutMs: Option.Option<number>;
+  llmCache: Option.Option<string>;
+}): boolean {
+  return (
+    Option.isSome(opts.llmProvider) ||
+    Option.isSome(opts.llmModel) ||
+    Option.isSome(opts.llmEndpoint) ||
+    Option.isSome(opts.maxLlmTokens) ||
+    Option.isSome(opts.maxLlmCost) ||
+    Option.isSome(opts.llmTimeoutMs) ||
+    Option.isSome(opts.llmCache)
+  );
+}
+
+async function resolveNameClustersOptions(opts: {
+  in: string;
+  llmProvider: Option.Option<LlmProviderId>;
+  llmModel: Option.Option<string>;
+  llmEndpoint: Option.Option<string>;
+  maxLlmTokens: Option.Option<number>;
+  maxLlmCost: Option.Option<number>;
+  llmTimeoutMs: Option.Option<number>;
+  llmCache: Option.Option<string>;
+}) {
+  const defaults = defaultNameClustersOptions();
+  const providerId = (
+    Option.isSome(opts.llmProvider)
+      ? opts.llmProvider.value
+      : parseProviderEnv(process.env["TRACEKIT_LLM_PROVIDER"]) ?? "openai"
+  ) as LlmProviderId;
+  const model = Option.isSome(opts.llmModel)
+    ? opts.llmModel.value
+    : process.env["TRACEKIT_LLM_MODEL"]?.trim() || defaultModel(providerId);
+  const endpoint = Option.isSome(opts.llmEndpoint)
+    ? opts.llmEndpoint.value
+    : process.env["TRACEKIT_LLM_ENDPOINT"]?.trim() || defaultEndpoint(providerId);
+  const maxTokens = Option.isSome(opts.maxLlmTokens) ? opts.maxLlmTokens.value : defaults.maxTokens;
+  const maxCostUsd = Option.isSome(opts.maxLlmCost) ? opts.maxLlmCost.value : defaults.maxCostUsd;
+  const timeoutMs = Option.isSome(opts.llmTimeoutMs) ? opts.llmTimeoutMs.value : defaults.timeoutMs;
+  if (maxTokens < 1) throw usageError("--max-llm-tokens must be >= 1");
+  if (maxCostUsd < 0) throw usageError("--max-llm-cost must be >= 0");
+  if (timeoutMs < 1) throw usageError("--llm-timeout-ms must be >= 1");
+  if (!model.trim()) throw usageError("--llm-model must be non-empty");
+  if (!endpoint.trim()) throw usageError("--llm-endpoint must be non-empty");
+  try {
+    assertSafeEndpoint(endpoint);
+  } catch (error) {
+    throw usageError(error instanceof Error ? error.message : String(error));
+  }
+  if (Option.isSome(opts.llmCache) && opts.llmCache.value === opts.in) {
+    throw usageError("--llm-cache must not point at the report input file");
+  }
+  return {
+    provider: createHttpLlmProvider({
+      provider: providerId,
+      model,
+      endpoint,
+      apiKey: resolveApiKey(providerId),
+    }),
+    cachePath: Option.isSome(opts.llmCache) ? opts.llmCache.value : await defaultClusterNameCachePath(opts.in),
+    maxTokens,
+    maxCostUsd,
+    timeoutMs,
+  };
+}
+
+function parseProviderEnv(value: string | undefined): LlmProviderId | undefined {
+  if (!value) return undefined;
+  if ((LLM_PROVIDERS as readonly string[]).includes(value)) return value as LlmProviderId;
+  throw usageError(`TRACEKIT_LLM_PROVIDER must be ${LLM_PROVIDERS.join("|")}`);
 }
 
 async function loadPriceTable(path: Option.Option<string>): Promise<PriceTable> {
