@@ -129,6 +129,53 @@ describe("Claude Code adapter", () => {
     expect(session.trajectories[0]?.steps.some((step) => step.text.includes("inline helper done"))).toBe(false);
   });
 
+  test("ignores progress leaves, resumed status, and rewound subagent parents", () => {
+    const progress = parseClaudeCodeSession({
+      sessionPath: "progress.jsonl",
+      sessionText: [
+        '{"parentUuid":null,"uuid":"p-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-progress","message":{"role":"user","content":"Run ls"}}',
+        '{"parentUuid":"p-1","uuid":"p-2","type":"assistant","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-progress","message":{"id":"msg_p","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"tool_use","id":"toolu_ls","name":"Bash","input":{"command":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":4,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+        '{"parentUuid":"p-2","uuid":"p-3","type":"progress","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-progress","data":{"type":"bash_progress"}}',
+        '{"parentUuid":"p-2","uuid":"p-4","type":"user","timestamp":"2026-10-30T10:00:03Z","sessionId":"sess-progress","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ls","content":"ok","is_error":false}]}}',
+        '{"parentUuid":"p-4","uuid":"p-5","type":"assistant","timestamp":"2026-10-30T10:00:04Z","sessionId":"sess-progress","message":{"id":"msg_p2","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Listed."}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+      ].join("\n"),
+    });
+    expect(progress.trajectories).toHaveLength(1);
+
+    const resumed = parseClaudeCodeSession({
+      sessionPath: "resume.jsonl",
+      sessionText: [
+        '{"parentUuid":null,"uuid":"r-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-resume","message":{"role":"user","content":"Start"}}',
+        '{"parentUuid":"r-1","uuid":"r-2","type":"user","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-resume","message":{"role":"user","content":"[Request interrupted by user]"}}',
+        '{"parentUuid":"r-2","uuid":"r-3","type":"user","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-resume","message":{"role":"user","content":"Try again"}}',
+        '{"parentUuid":"r-3","uuid":"r-4","type":"assistant","timestamp":"2026-10-30T10:00:03Z","sessionId":"sess-resume","message":{"id":"msg_r","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+      ].join("\n"),
+    });
+    expect(resumed.trajectories[0]?.status).toBe("completed");
+
+    const rewound = parseClaudeCodeSession({
+      sessionPath: "rewind-sub.jsonl",
+      sessionText: [
+        '{"parentUuid":null,"uuid":"w-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-rewind-sub","message":{"role":"user","content":"Delegate"}}',
+        '{"parentUuid":"w-1","uuid":"w-2","type":"assistant","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-rewind-sub","message":{"id":"msg_w","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"tool_use","id":"toolu_spawn","name":"Task","input":{"prompt":"help"}}],"stop_reason":"tool_use","usage":{"input_tokens":4,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+        '{"parentUuid":"w-2","uuid":"w-3","type":"user","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-rewind-sub","toolUseResult":{"agentId":"ag-rewind"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_spawn","content":"done","is_error":false}]}}',
+        '{"parentUuid":"w-1","uuid":"w-4","type":"user","timestamp":"2026-10-30T10:00:03Z","sessionId":"sess-rewind-sub","message":{"role":"user","content":"Never mind, continue without a helper"}}',
+        '{"parentUuid":"w-4","uuid":"w-5","type":"assistant","timestamp":"2026-10-30T10:00:04Z","sessionId":"sess-rewind-sub","message":{"id":"msg_w2","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Continuing."}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+      ].join("\n"),
+      subagents: [
+        {
+          path: "agent-ag-rewind.jsonl",
+          text: '{"parentUuid":null,"uuid":"s-1","type":"user","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-rewind-sub","message":{"role":"user","content":"help"}}\n{"parentUuid":"s-1","uuid":"s-2","type":"assistant","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-rewind-sub","message":{"id":"msg_s","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"helped"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+          metaText: '{"toolUseId":"toolu_spawn"}',
+        },
+      ],
+    });
+    const child = rewound.trajectories.find((trajectory) => trajectory.parentReason === "subagent");
+    const owner = rewound.trajectories.find((trajectory) => trajectory.trajectoryId === child?.parentTrajectoryId);
+    expect(owner?.parentReason).toBe("fork");
+    expect(child?.parentStepId).toBeDefined();
+  });
+
   test("reports torn final lines separately from blank and malformed records", async () => {
     const text = await readFixture("claude-code", "sess-cc-torn.jsonl");
     const parsed = parseJsonl(text, { tolerateTornFinalLine: true });
@@ -226,6 +273,39 @@ describe("Codex CLI adapter", () => {
     expect(action?.exitCode).toBe(0);
     expect(action?.errored).toBe(false);
   });
+
+  test("keeps event-only Codex prompts before later tool calls", async () => {
+    const aborted = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-20-00-cx-abort.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-20-00-cx-abort.jsonl"),
+    });
+    expect(aborted.trajectories[0]?.steps.map((step) => step.source)).toEqual(["user", "agent"]);
+    expect(aborted.trajectories[0]?.steps[0]?.text).toBe("Run the long job");
+
+    const child = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl"),
+    });
+    expect(child.trajectories[0]?.steps[0]?.text).toBe("Find the auth test");
+    expect(child.trajectories[0]?.steps.at(-1)?.text).toContain("Found tests/test_auth.py");
+    expect(child.trajectories[0]?.steps.at(-1)?.text).not.toContain("Find the auth test");
+  });
+
+  test("joins Codex subagents that omit session_id but keep parent_thread_id", async () => {
+    const parent = parseCodexSession({
+      path: "parent.jsonl",
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-parent.jsonl"),
+    });
+    const childText = (await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl")).replace(
+      '"session_id":"cx-parent",',
+      "",
+    );
+    const child = parseCodexSession({ path: "child.jsonl", text: childText });
+    const joined = joinCodexSessions([parent, child]);
+    expect(joined).toHaveLength(1);
+    expect(joined[0]?.trajectories).toHaveLength(2);
+    expect(detectSubagentOrphan(joined[0]!)).toEqual([]);
+  });
 });
 
 describe("pi adapter", () => {
@@ -313,5 +393,25 @@ describe("pi adapter", () => {
     linkPiParentSessions([parent, child]);
     expect(child.trajectories[0]?.parentTrajectoryId).toBe("pi-parent");
     expect(child.trajectories[0]?.parentReason).toBe("fork");
+  });
+
+  test("maps pi fork points through tool results and resets status after a later success", () => {
+    const text = [
+      '{"type":"session","version":3,"id":"pi-fork-tool","timestamp":"2026-10-30T12:50:00.000Z","cwd":"/tmp/demo-app"}',
+      '{"type":"message","id":"t1","parentId":null,"timestamp":"2026-10-30T12:50:01.000Z","message":{"role":"user","content":"Start"}}',
+      '{"type":"message","id":"t2","parentId":"t1","timestamp":"2026-10-30T12:50:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_t","name":"bash","arguments":{"command":"ls"}}],"model":"claude-sonnet-4-5","stopReason":"toolUse"}}',
+      '{"type":"message","id":"t3","parentId":"t2","timestamp":"2026-10-30T12:50:03.000Z","message":{"role":"toolResult","toolCallId":"call_t","content":[{"type":"text","text":"ok"}],"isError":false}}',
+      '{"type":"message","id":"t4","parentId":"t3","timestamp":"2026-10-30T12:50:04.000Z","message":{"role":"user","content":"Continue A"}}',
+      '{"type":"message","id":"t5","parentId":"t4","timestamp":"2026-10-30T12:50:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"A"}],"stopReason":"stop"}}',
+      '{"type":"message","id":"t6","parentId":"t3","timestamp":"2026-10-30T12:50:06.000Z","message":{"role":"user","content":"Try B"}}',
+      '{"type":"message","id":"t7","parentId":"t6","timestamp":"2026-10-30T12:50:07.000Z","message":{"role":"assistant","content":[{"type":"text","text":"B"}],"stopReason":"aborted"}}',
+      '{"type":"message","id":"t8","parentId":"t7","timestamp":"2026-10-30T12:50:08.000Z","message":{"role":"user","content":"Try again"}}',
+      '{"type":"message","id":"t9","parentId":"t8","timestamp":"2026-10-30T12:50:09.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Recovered"}],"stopReason":"stop"}}',
+    ].join("\n");
+    const session = parsePiSession({ path: "fork-tool.jsonl", text });
+    expect(session.trajectories[0]?.status).toBe("completed");
+    const fork = session.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#t5"));
+    const toolStep = session.trajectories[0]!.steps.find((step) => step.actions.some((action) => action.actionId === "call_t"));
+    expect(fork?.parentStepId).toBe(toolStep?.stepId);
   });
 });

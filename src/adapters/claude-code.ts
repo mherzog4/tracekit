@@ -158,16 +158,18 @@ export function parseClaudeCodeSession(input: ClaudeParseInput): NormalizedSessi
   for (const child of children) {
     const folded = byAgent.get(child.agentId);
     if (!folded) continue;
-    const parent = trajectories.find((item) => item.trajectoryId === folded.parentTrajectoryId) ?? root;
-    parent.childTrajectoryIds = [...(parent.childTrajectoryIds ?? []), folded.trajectoryId];
     const toolUseId = asString(child.meta?.["toolUseId"]) ?? asString(child.meta?.["toolUseID"]);
-    const spawn = findSpawn(parent, child.agentId, toolUseId) ?? findSpawn(root, child.agentId, toolUseId);
+    const spawn =
+      findSpawnAcross(trajectories, child.agentId, toolUseId) ??
+      findSpawn(trajectories.find((item) => item.trajectoryId === folded.parentTrajectoryId) ?? root, child.agentId, toolUseId);
     if (spawn) {
       folded.parentStepId = spawn.stepId;
       folded.parentTrajectoryId = spawn.trajectoryId;
       spawn.action.childTrajectoryId = folded.trajectoryId;
       spawn.action.canonicalType = "subagent";
     }
+    const parent = trajectories.find((item) => item.trajectoryId === folded.parentTrajectoryId) ?? root;
+    parent.childTrajectoryIds = [...(parent.childTrajectoryIds ?? []), folded.trajectoryId];
   }
 
   return {
@@ -200,6 +202,7 @@ function foldClaudeLines(args: {
   let interrupted = false;
   let failed = false;
   let sawTurnDuration = false;
+  let latestTurnOpen = false;
   let pendingCompact: { trigger: string; summary?: string; tokensBefore?: number; tokensAfter?: number } | undefined;
 
   const pushStep = (step: Omit<NormalizedStep, "stepId">): NormalizedStep => {
@@ -293,6 +296,7 @@ function foldClaudeLines(args: {
       const text = contentToText(content);
       if (INTERRUPT_RE.test(text)) {
         interrupted = true;
+        latestTurnOpen = false;
         currentAgent = undefined;
         currentResponseId = undefined;
         pushStep({
@@ -318,6 +322,10 @@ function foldClaudeLines(args: {
 
       if (pendingCompact) flushCompact(line.timestamp, line.uuid);
 
+      interrupted = false;
+      failed = false;
+      sawTurnDuration = false;
+      latestTurnOpen = true;
       currentAgent = undefined;
       currentResponseId = undefined;
       pushStep({
@@ -342,7 +350,9 @@ function foldClaudeLines(args: {
       if (lineModel) currentModel = lineModel;
       if (line.isApiErrorMessage || asBoolean(record["isApiErrorMessage"]) || message["error"]) {
         failed = true;
+        latestTurnOpen = false;
       }
+      if (stop === "completed") latestTurnOpen = false;
 
       const isNewResponse = !currentAgent || (responseId && currentResponseId && responseId !== currentResponseId);
       if (isNewResponse) {
@@ -427,10 +437,12 @@ function foldClaudeLines(args: {
       }
       if (subtype === "turn_duration") {
         sawTurnDuration = true;
+        latestTurnOpen = false;
         continue;
       }
       if (subtype === "api_error") {
         failed = true;
+        latestTurnOpen = false;
         currentAgent = undefined;
         pushStep({
           source: "system",
@@ -456,7 +468,7 @@ function foldClaudeLines(args: {
       model: currentModel,
       agentName: "claude-code",
       steps,
-      status: inferStatus(steps, { interrupted, failed, sawTurnDuration }),
+      status: inferStatus(steps, { interrupted, failed, sawTurnDuration, latestTurnOpen }),
       sourcePath: args.sourcePath,
       startTime: steps[0]?.startTime,
       endTime: steps[steps.length - 1]?.endTime,
@@ -469,18 +481,17 @@ function splitBranches(lines: ClaudeLine[]): {
   trunk: ClaudeLine[];
   forks: Array<{ leafId: string; branchUuid?: string; lines: ClaudeLine[] }>;
 } {
-  const conversation = lines.filter((line) => line.uuid || line.type === "summary" || line.type === "system");
-  const byId = indexByUuid(conversation);
+  const byId = indexByUuid(lines);
   if (byId.size === 0) return { trunk: lines, forks: [] };
 
-  const children = childrenMap(conversation, byId);
-  const leaves = conversation.filter((line) => line.uuid && (children.get(line.uuid) ?? []).length === 0);
+  const conversation = lines.filter((line) => isConversationBearing(line) && line.uuid);
+  const leaves = conversation.filter((line) => !hasConversationDescendant(line, lines, byId));
   if (leaves.length <= 1) {
     return { trunk: orderByParentChain(lines), forks: [] };
   }
 
   const fileIndex = new Map<string, number>();
-  conversation.forEach((line, index) => {
+  lines.forEach((line, index) => {
     if (line.uuid) fileIndex.set(line.uuid, index);
   });
   leaves.sort((a, b) => (fileIndex.get(b.uuid!) ?? 0) - (fileIndex.get(a.uuid!) ?? 0));
@@ -613,6 +624,46 @@ function groupInlineSidechains(lines: ClaudeLine[]): Array<{ agentId: string; li
     groups.set(agentId, list);
   }
   return [...groups.entries()].map(([agentId, groupLines]) => ({ agentId, lines: groupLines }));
+}
+
+function isConversationBearing(line: ClaudeLine): boolean {
+  return line.type === "user" || line.type === "assistant" || line.type === "system" || line.type === "summary";
+}
+
+function hasConversationDescendant(
+  line: ClaudeLine,
+  lines: ClaudeLine[],
+  byId: Map<string, ClaudeLine>,
+): boolean {
+  if (!line.uuid) return false;
+  for (const candidate of lines) {
+    if (!candidate.uuid || candidate.uuid === line.uuid || !isConversationBearing(candidate)) continue;
+    let current: ClaudeLine | undefined = candidate;
+    const seen = new Set<string>();
+    while (current) {
+      const parent = parentKey(current);
+      if (!parent || seen.has(parent)) break;
+      if (parent === line.uuid) return true;
+      seen.add(parent);
+      current = byId.get(parent);
+    }
+  }
+  return false;
+}
+
+function findSpawnAcross(
+  trajectories: NormalizedTrajectory[],
+  agentId: string,
+  toolUseId?: string,
+): { trajectoryId: string; stepId: number; action: NormalizedAction } | undefined {
+  const matches: Array<{ trajectoryId: string; stepId: number; action: NormalizedAction; copied: boolean }> = [];
+  for (const trajectory of trajectories) {
+    const spawn = findSpawn(trajectory, agentId, toolUseId);
+    if (!spawn) continue;
+    const step = trajectory.steps.find((item) => item.stepId === spawn.stepId);
+    matches.push({ ...spawn, copied: Boolean(step?.originalTrajectoryId) });
+  }
+  return matches.find((item) => !item.copied) ?? matches[0];
 }
 
 function findSpawn(
@@ -752,13 +803,14 @@ function firstModel(lines: ClaudeLine[]): string | undefined {
 
 function inferStatus(
   steps: NormalizedStep[],
-  flags: { interrupted: boolean; failed: boolean; sawTurnDuration: boolean },
+  flags: { interrupted: boolean; failed: boolean; sawTurnDuration: boolean; latestTurnOpen: boolean },
 ): string {
   if (steps.length === 0) return "running";
   if (flags.interrupted) return "cancelled";
   if (flags.failed) return "failed";
   const last = steps[steps.length - 1]!;
   if (last.stopReason === "cancelled") return "cancelled";
+  if (flags.latestTurnOpen) return "running";
   if (last.stopReason === "completed" || flags.sawTurnDuration) return "completed";
   if (last.source === "agent" && last.stopReason === "tools") return "running";
   if (last.source === "user") return "running";

@@ -13,13 +13,6 @@ export interface CodexParseInput {
   text: string;
 }
 
-interface PendingEventMessage {
-  role: "user" | "agent";
-  text: string;
-  timestamp?: string;
-  consumed: boolean;
-}
-
 export function parseCodexSession(input: CodexParseInput): NormalizedSession {
   const parsed = parseJsonl(input.text, { tolerateTornFinalLine: true });
   const records = parsed.records.map(asRecord).filter(Boolean) as Record<string, unknown>[];
@@ -50,8 +43,7 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
   let model: string | undefined;
   let status: string = "running";
   let sawTaskStart = false;
-  const pendingEvents: PendingEventMessage[] = [];
-  const recentResponses: Array<{ role: "user" | "agent"; text: string; consumed: boolean }> = [];
+  const skipEvents = pairCodexEventMessages(records);
   const seenUsageIds = new Set<string>();
   const hasUsageRecords = records.some((record) => asString(record["type"]) === "token_usage_record");
   let lastThreadUsage: Metrics | undefined;
@@ -87,7 +79,8 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
     if (model) current.model = model;
   };
 
-  for (const record of records) {
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]!;
     const type = asString(record["type"]);
     const timestamp = asString(record["timestamp"]);
     const payload = asRecord(record["payload"]) ?? {};
@@ -110,7 +103,6 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
     if (type === "event_msg") {
       const eventType = asString(payload["type"]);
       if (eventType === "task_started" || eventType === "turn_started") {
-        flushPendingEvents();
         sawTaskStart = true;
         status = "running";
         continue;
@@ -130,15 +122,14 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
         continue;
       }
       if (eventType === "user_message") {
-        const text = asString(payload["message"]) ?? "";
-        if (consumeRecent(recentResponses, "user", text)) continue;
-        pendingEvents.push({ role: "user", text, timestamp, consumed: false });
+        if (skipEvents.has(index)) continue;
+        status = "running";
+        emitUser(asString(payload["message"]) ?? "", timestamp);
         continue;
       }
       if (eventType === "agent_message") {
-        const text = asString(payload["message"]) ?? "";
-        if (consumeRecent(recentResponses, "agent", text)) continue;
-        pendingEvents.push({ role: "agent", text, timestamp, consumed: false });
+        if (skipEvents.has(index)) continue;
+        emitAgentText(asString(payload["message"]) ?? "", timestamp);
         continue;
       }
       if (eventType === "token_count") {
@@ -178,14 +169,9 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
       const role = asString(payload["role"]);
       const text = contentItemsToText(payload["content"]);
       if (role === "user") {
-        consumePending(pendingEvents, "user", text);
-        flushPendingEvents();
-        recentResponses.length = 0;
-        recentResponses.push({ role: "user", text, consumed: false });
+        status = "running";
         emitUser(text, timestamp);
       } else if (role === "assistant") {
-        consumePending(pendingEvents, "agent", text);
-        recentResponses.push({ role: "agent", text, consumed: false });
         emitAgentText(text, timestamp);
       } else if (role === "developer") {
         current = undefined;
@@ -248,8 +234,6 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
     }
   }
 
-  flushPendingEvents();
-
   if (status === "running" && !sawTaskStart) {
     const last = steps[steps.length - 1];
     if (last?.source === "agent" && (last.stopReason === "completed" || last.actions.every((action) => action.outputText))) {
@@ -260,21 +244,6 @@ export function parseCodexSession(input: CodexParseInput): NormalizedSession {
       status = "running";
     } else {
       status = "completed";
-    }
-  }
-
-  function flushPendingEvents(): void {
-    for (const pending of pendingEvents) {
-      if (pending.consumed) continue;
-      pending.consumed = true;
-      if (pending.role === "user") {
-        recentResponses.length = 0;
-        recentResponses.push({ role: "user", text: pending.text, consumed: false });
-        emitUser(pending.text, pending.timestamp);
-      } else {
-        recentResponses.push({ role: "agent", text: pending.text, consumed: false });
-        emitAgentText(pending.text, pending.timestamp);
-      }
     }
   }
 
@@ -337,7 +306,9 @@ export function joinCodexSessions(sessions: NormalizedSession[]): NormalizedSess
   const unique = [...byThread.values()];
   const groups = new Map<string, NormalizedSession[]>();
   for (const session of unique) {
-    const rootId = session.sessionId;
+    const rootId = resolveCodexRoot(session, byThread);
+    session.sessionId = rootId;
+    if (session.trajectories[0]) session.trajectories[0].sessionId = rootId;
     const list = groups.get(rootId) ?? [];
     list.push(session);
     groups.set(rootId, list);
@@ -408,20 +379,51 @@ export function preferCodexCopy(a: NormalizedSession, b: NormalizedSession): Nor
   return a;
 }
 
-function consumePending(pending: PendingEventMessage[], role: "user" | "agent", text: string): void {
-  const match = pending.find((item) => !item.consumed && item.role === role && item.text === text);
-  if (match) match.consumed = true;
+function pairCodexEventMessages(records: Record<string, unknown>[]): Set<number> {
+  const responses: Array<{ role: "user" | "agent"; text: string; paired: boolean }> = [];
+  for (const record of records) {
+    if (asString(record["type"]) !== "response_item") continue;
+    const payload = asRecord(record["payload"]);
+    if (asString(payload?.["type"]) !== "message") continue;
+    const role = asString(payload?.["role"]);
+    if (role !== "user" && role !== "assistant") continue;
+    responses.push({
+      role: role === "assistant" ? "agent" : "user",
+      text: contentItemsToText(payload?.["content"]),
+      paired: false,
+    });
+  }
+  const skip = new Set<number>();
+  records.forEach((record, index) => {
+    if (asString(record["type"]) !== "event_msg") return;
+    const payload = asRecord(record["payload"]) ?? {};
+    const eventType = asString(payload["type"]);
+    const role = eventType === "user_message" ? "user" : eventType === "agent_message" ? "agent" : undefined;
+    if (!role) return;
+    const text = asString(payload["message"]) ?? "";
+    const match = responses.find((item) => !item.paired && item.role === role && item.text === text);
+    if (!match) return;
+    match.paired = true;
+    skip.add(index);
+  });
+  return skip;
 }
 
-function consumeRecent(
-  recent: Array<{ role: "user" | "agent"; text: string; consumed: boolean }>,
-  role: "user" | "agent",
-  text: string,
-): boolean {
-  const match = recent.find((item) => !item.consumed && item.role === role && item.text === text);
-  if (!match) return false;
-  match.consumed = true;
-  return true;
+function resolveCodexRoot(session: NormalizedSession, byThread: Map<string, NormalizedSession>): string {
+  let current = session;
+  const seen = new Set<string>();
+  while (true) {
+    const trajectory = current.trajectories[0];
+    const parentId = trajectory?.parentTrajectoryId;
+    if (!parentId || seen.has(parentId)) break;
+    seen.add(parentId);
+    const parent = byThread.get(parentId);
+    if (!parent) {
+      return current.sessionId !== trajectory?.trajectoryId ? current.sessionId : parentId;
+    }
+    current = parent;
+  }
+  return current.trajectories[0]?.trajectoryId ?? current.sessionId;
 }
 
 function applyCommandExecution(

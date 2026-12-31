@@ -138,7 +138,7 @@ export function parsePiSession(input: PiParseInput): NormalizedSession {
     child.parentTrajectoryId = parent.trajectory.trajectoryId;
     child.parentReason = "fork";
     child.parentStepsExcluded = true;
-    child.parentStepId = stepIdForEntry(parent.trajectory, parent.path[forkIndex - 1]?.id) ?? Math.max(1, parent.trajectory.steps.length);
+    child.parentStepId = parentStepForFork(parent.trajectory, parent.path, forkIndex);
     trajectories.push(child);
     parent.trajectory.childTrajectoryIds = [...(parent.trajectory.childTrajectoryIds ?? []), forkId];
     pathByLeaf.set(item.leafId, item.path);
@@ -283,10 +283,13 @@ function foldPath(args: {
       if (!usage) continue;
       if (current) {
         current.metrics = mergeMetrics(current.metrics, usage);
+        if (entry.id) current.eventIds = [...(current.eventIds ?? []), entry.id];
       } else {
         const last = steps[steps.length - 1];
-        if (last) last.metrics = mergeMetrics(last.metrics, usage);
-        else {
+        if (last) {
+          last.metrics = mergeMetrics(last.metrics, usage);
+          if (entry.id) last.eventIds = [...(last.eventIds ?? []), entry.id];
+        } else {
           const step = open("system", entry);
           step.metrics = usage;
           current = undefined;
@@ -298,6 +301,7 @@ function foldPath(args: {
     const role = asString(entry.message["role"]);
     if (role === "user") {
       current = undefined;
+      status = "running";
       const step = open("user", entry);
       step.text = contentToText(entry.message["content"]);
       current = undefined;
@@ -348,8 +352,14 @@ function foldPath(args: {
       const usage = metricsFromPi(asRecord(entry.message["usage"]));
       if (usage) current.metrics = usage;
       const stop = asString(entry.message["stopReason"]);
-      if (stop === "stop") current.stopReason = "completed";
-      if (stop === "toolUse" || stop === "tool_use") current.stopReason = "tools";
+      if (stop === "stop") {
+        current.stopReason = "completed";
+        status = "completed";
+      }
+      if (stop === "toolUse" || stop === "tool_use") {
+        current.stopReason = "tools";
+        status = "running";
+      }
       if (stop === "aborted") {
         current.stopReason = "cancelled";
         status = "cancelled";
@@ -373,15 +383,18 @@ function foldPath(args: {
         existing.outputText = text;
         existing.errored = isError;
       }
-      if (current) current.endTime = entry.timestamp ?? current.endTime;
+      const owner = current ?? [...steps].reverse().find((step) => step.source === "agent");
+      if (owner) {
+        owner.endTime = entry.timestamp ?? owner.endTime;
+        if (entry.id) owner.eventIds = [...(owner.eventIds ?? []), entry.id];
+      }
     }
   }
 
-  if (status === "completed") {
+  if (status === "running") {
     const last = steps[steps.length - 1];
-    if (last?.stopReason === "cancelled") status = "cancelled";
-    else if (last?.stopReason === "error" || last?.stopReason === "max_tokens") status = "failed";
-    else if (last?.source === "agent" && last.stopReason === "tools") status = "running";
+    if (last?.stopReason === "completed") status = "completed";
+    else if (last?.source === "user") status = "running";
   }
 
   return {
@@ -428,6 +441,14 @@ function lastTimestamp(path: PiEntry[]): string {
 function stepIdForEntry(trajectory: NormalizedTrajectory, entryId?: string): number | undefined {
   if (!entryId) return undefined;
   return trajectory.steps.find((step) => step.eventIds?.includes(entryId))?.stepId;
+}
+
+function parentStepForFork(trajectory: NormalizedTrajectory, path: PiEntry[], forkIndex: number): number {
+  for (let i = forkIndex - 1; i >= 0; i--) {
+    const stepId = stepIdForEntry(trajectory, path[i]?.id);
+    if (stepId) return stepId;
+  }
+  return Math.max(1, trajectory.steps.length);
 }
 
 function contentToText(content: unknown): string {
