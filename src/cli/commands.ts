@@ -1,9 +1,11 @@
-import { Command, Options } from "@effect/cli";
+import { Args, Command, Options } from "@effect/cli";
 import { FileSystem } from "@effect/platform";
 import { Console, Effect, Option } from "effect";
 import { loadDiscoveredSessions } from "../adapters/load";
+import { writeAtifTarZst } from "../atif/archive";
 import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../atif/document";
-import { sessionsFromAtifJsonl } from "../atif/from-atif";
+import { loadAtifSessions, looksLikeAtifJsonl, readAtifInput, validateAtifInput } from "../atif/load";
+import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
 import { sessionsToEvalJsonl } from "../export/evals";
@@ -101,6 +103,7 @@ export const exportCommand = Command.make(
       const fs = yield* FileSystem.FileSystem;
       const sessions = yield* loadSessions(input);
       const shouldRedact = !noRedact;
+      const archiveOut = Option.isSome(out) && out.value.endsWith(".atif.tar.zst");
       let body = "";
       if (format === "atif") {
         body = sessionsToAtifJsonl(
@@ -118,7 +121,11 @@ export const exportCommand = Command.make(
       if (shouldRedact) {
         body = redactJsonl(body).text;
       }
+      let blobs: ReturnType<typeof applyAtifPreviews>["blobs"] = [];
       if (format === "atif") {
+        const preview = applyAtifPreviews(body, { archiveBlobs: archiveOut });
+        body = preview.jsonl;
+        blobs = preview.blobs;
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
           return yield* Effect.fail(
@@ -127,7 +134,12 @@ export const exportCommand = Command.make(
         }
       }
       if (Option.isSome(out)) {
-        yield* fs.writeFileString(out.value, body);
+        if (archiveOut) {
+          const archive = writeAtifTarZst(body, blobs);
+          yield* fs.writeFile(out.value, archive);
+        } else {
+          yield* fs.writeFileString(out.value, body);
+        }
         yield* Console.log(
           JSON.stringify({
             ok: true,
@@ -136,6 +148,7 @@ export const exportCommand = Command.make(
             out: out.value,
             redacted: shouldRedact,
             session_count: sessions.length,
+            archive: archiveOut,
           }),
         );
       } else {
@@ -144,17 +157,68 @@ export const exportCommand = Command.make(
     }),
 );
 
+export const validateCommand = Command.make(
+  "validate",
+  {
+    file: Args.text({ name: "file" }),
+    json: Options.boolean("json").pipe(Options.withDefault(false)),
+    maxDecompressedBytes: Options.integer("max-decompressed-bytes").pipe(Options.optional),
+  },
+  ({ file, json, maxDecompressedBytes }) =>
+    Effect.gen(function* () {
+      const loaded = yield* Effect.tryPromise({
+        try: () =>
+          readAtifInput(file, {
+            maxDecompressedBytes: Option.isSome(maxDecompressedBytes)
+              ? maxDecompressedBytes.value
+              : undefined,
+          }),
+        catch: (error) => new Error(`failed to read ${file}: ${String(error)}`),
+      });
+      const result = validateAtifInput(loaded.jsonl);
+      if (json) {
+        yield* Console.log(
+          JSON.stringify(
+            {
+              ok: result.ok,
+              file,
+              document_type: loaded.documentType ?? result.documentType,
+              issues: result.issues,
+            },
+            null,
+            2,
+          ),
+        );
+      } else if (result.ok) {
+        yield* Console.log(`ok ${file} (${loaded.documentType ?? result.documentType ?? "unknown"})`);
+      } else {
+        for (const issue of result.issues) {
+          yield* Console.log(`${file}:${issue.line}: ${issue.code}: ${issue.message}`);
+        }
+      }
+      if (!result.ok) {
+        return yield* Effect.fail(new Error(`ATIF validation failed for ${file}`));
+      }
+    }),
+);
+
 export const rootCommand = Command.make("tracekit").pipe(
-  Command.withSubcommands([ingestCommand, reportCommand, exportCommand]),
+  Command.withSubcommands([ingestCommand, reportCommand, exportCommand, validateCommand]),
 );
 
 function loadSessions(input: string) {
   return Effect.tryPromise({
     try: async () => {
-      if (input.endsWith(".atif.jsonl") || input.endsWith(".jsonl")) {
-        const { readFile } = await import("node:fs/promises");
+      if (input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")) {
+        return loadAtifSessions(input);
+      }
+      const { readFile, stat } = await import("node:fs/promises");
+      const info = await stat(input).catch(() => undefined);
+      if (info?.isFile()) {
         const text = await readFile(input, "utf8");
-        return sessionsFromAtifJsonl(text, input);
+        if (looksLikeAtifJsonl(text) || input.endsWith(".jsonl") || input.endsWith(".atif.jsonl") || input.endsWith(".atif-e.jsonl")) {
+          return loadAtifSessions(input);
+        }
       }
       return readStore(input);
     },

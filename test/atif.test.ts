@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { inferCanonical, parseMcpName } from "../src/atif/canonical";
+import { consolidateEventsJsonl } from "../src/atif/consolidate";
+import { sessionsToAtifJsonl } from "../src/atif/document";
+import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
+import { applyAtifPreviews, utf8ByteLength } from "../src/atif/preview";
+import { readAtifTarZst, writeAtifTarZst } from "../src/atif/archive";
 import { validateAtifJsonl } from "../src/atif/validator";
+import { ATIF_INLINE_PREVIEW_BYTES } from "../src/atif/constants";
 import { readFixture } from "./helpers";
 
 describe("ATIF v2.0 validator", () => {
@@ -40,3 +47,149 @@ describe("ATIF v2.0 validator", () => {
     expect(result.issues.some((issue) => issue.code === "token_invariant")).toBe(true);
   });
 });
+
+describe("ATIF round-trip and canonical overlays", () => {
+  test("round-trips the official Harbor trajectories fixture", async () => {
+    const text = await readFixture("atif", "session.atif.jsonl");
+    const sessions = sessionsFromAtifJsonl(text, "session.atif.jsonl");
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.harness).toBe("claude-code");
+    const exported = sessionsToAtifJsonl(sessions.map((session) => ({ session })));
+    const validated = validateAtifJsonl(exported, { strict: true });
+    expect(validated.issues).toEqual([]);
+    expect(exported).toContain("com.example.annotation");
+    expect(exported).toContain("toolu_01");
+    expect(exported).toContain('"end_time":"2026-10-30T18:00:04Z"');
+    expect(exported).toContain("traj-1#retry-1");
+    expect(exported).toContain('"final_metrics"');
+    const sessionLine = exported.split("\n").find((line) => line.includes('"type":"session"'));
+    expect(sessionLine).toContain("final_metrics");
+  });
+
+  test("labels unrecognized harnesses as unknown", () => {
+    const text = [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}',
+      '{"type":"trajectory","trajectory_id":"t1","trajectory":{"agent":{"name":"terminus-2"},"step_count":1,"first_step_id":1}}',
+      '{"type":"step","trajectory_id":"t1","step":{"step_id":1,"source":"user","content":[{"type":"text","text":"hi"}]}}',
+    ].join("\n");
+    const sessions = sessionsFromAtifJsonl(text);
+    expect(sessions[0]?.harness).toBe("unknown");
+  });
+
+  test("covers array shell commands, multi-file patches, NotebookEdit, and MCP provenance", () => {
+    const shell = inferCanonical("exec_command", { command: ["bash", "-lc", "cargo test"] });
+    expect(shell?.shell_command?.command).toBe("cargo test");
+    const objectShell = inferCanonical("local_shell_call", { command: { cmd: ["ls", "-la"] } });
+    expect(objectShell?.shell_command?.command).toBe("ls -la");
+    const patch = inferCanonical("apply_patch", {
+      input: ["*** Begin Patch", "*** Update File: a.ts", "*** Add File: b.ts", "*** End Patch"].join("\n"),
+    });
+    expect(patch?.type).toBe("multi");
+    expect(patch?.multi?.actions).toHaveLength(2);
+    const notebook = inferCanonical("NotebookEdit", { notebook_path: "nb.ipynb", new_source: "print(1)" });
+    expect(notebook?.file_write?.path).toBe("nb.ipynb");
+    const mcp = parseMcpName("mcp__github__get_issue__comments");
+    expect(mcp).toEqual({ server_name: "github", tool_name: "get_issue__comments" });
+    const overlay = inferCanonical("mcp__filesystem__read_file", { path: "README.md" });
+    expect(overlay?.type).toBe("file_read");
+    expect(overlay?.mcp).toEqual({ server_name: "filesystem", tool_name: "read_file" });
+  });
+});
+
+describe("ATIF events consolidation", () => {
+  test("consolidates the official Harbor events fixture", async () => {
+    const events = await readFixture("atif", "session.atif-e.jsonl");
+    const consolidated = consolidateEventsJsonl(events, "2026-10-30T18:00:07Z");
+    const validated = validateAtifJsonl(consolidated, { strict: true });
+    expect(validated.issues).toEqual([]);
+    expect(consolidated).toContain("traj-1#retry-1");
+    expect(consolidated).toContain("com.example.annotation");
+    expect(consolidated).toContain("1 passed in 0.12s");
+    const sessions = sessionsFromAtifJsonl(events);
+    expect(sessions[0]?.trajectories.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("ATIF previews and archives", () => {
+  test("truncates at 16 KiB boundaries including multibyte text", () => {
+    const under = "a".repeat(ATIF_INLINE_PREVIEW_BYTES - 1);
+    const exact = "a".repeat(ATIF_INLINE_PREVIEW_BYTES);
+    const over = `${"a".repeat(ATIF_INLINE_PREVIEW_BYTES - 1)}😀`;
+    expect(utf8ByteLength(over)).toBe(ATIF_INLINE_PREVIEW_BYTES + 3);
+    for (const [text, truncated] of [
+      [under, false],
+      [exact, false],
+      [over, true],
+    ] as const) {
+      const jsonl = stepJsonl(text);
+      const preview = applyAtifPreviews(jsonl);
+      const line = preview.jsonl.split("\n").find((item) => item.includes('"type":"step"'))!;
+      const parsed = JSON.parse(line) as { step: { content: Array<{ text: string; modified_fields?: unknown }> } };
+      const part = parsed.step.content[0]!;
+      if (truncated) {
+        expect(utf8ByteLength(part.text)).toBeLessThanOrEqual(ATIF_INLINE_PREVIEW_BYTES);
+        expect(part.modified_fields).toBeDefined();
+        expect(part.text.includes("\uFFFD")).toBe(false);
+      } else {
+        expect(part.text).toBe(text);
+        expect(part.modified_fields).toBeUndefined();
+      }
+    }
+  });
+
+  test("round-trips a blob archive and hydrates previews", () => {
+    const text = "secret-output-" + "z".repeat(ATIF_INLINE_PREVIEW_BYTES);
+    const preview = applyAtifPreviews(stepJsonl(text), { archiveBlobs: true });
+    expect(preview.blobs.length).toBe(1);
+    const archive = writeAtifTarZst(preview.jsonl, preview.blobs);
+    const read = readAtifTarZst(archive);
+    expect(read.jsonl.startsWith('{"type":"meta"')).toBe(true);
+    expect(read.blobs.size).toBe(1);
+  });
+
+  test("redacts secrets before truncation and blob offload", async () => {
+    const { redactJsonl } = await import("../src/redact/redact");
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz";
+    const text = `${secret} ${"z".repeat(ATIF_INLINE_PREVIEW_BYTES)} /home/alice/project`;
+    const redacted = redactJsonl(stepJsonl(text)).text;
+    const preview = applyAtifPreviews(redacted, { archiveBlobs: true });
+    expect(preview.jsonl).not.toContain(secret);
+    expect(preview.jsonl).not.toContain("/home/alice/");
+    for (const blob of preview.blobs) {
+      const body = Buffer.from(blob.bytes).toString("utf8");
+      expect(body).not.toContain(secret);
+      expect(body).not.toContain("/home/alice/");
+      expect(body).toContain("[REDACTED_API_KEY]");
+    }
+  });
+
+  test("rejects unsafe archive paths and digest mismatches", () => {
+    const preview = applyAtifPreviews(stepJsonl("ok"), { archiveBlobs: true });
+    const archive = writeAtifTarZst(preview.jsonl, preview.blobs);
+    expect(() => readAtifTarZst(archive, { maxDecompressedBytes: 16 })).toThrow();
+    const tar = writeAtifTarZst(preview.jsonl, [
+      {
+        digest: "urn:sha256:" + "ab".repeat(32),
+        hex: "ab".repeat(32),
+        bytes: Buffer.from("nope"),
+        mediaType: "text/plain",
+        uri: "blobs/sha256/ab/" + "ab".repeat(32),
+      },
+    ]);
+    expect(() => readAtifTarZst(tar)).toThrow(/digest mismatch/);
+  });
+});
+
+function stepJsonl(text: string): string {
+  return (
+    [
+      '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}',
+      '{"type":"trajectory","trajectory_id":"t1","trajectory":{"agent":{"name":"demo"},"step_count":1,"first_step_id":1}}',
+      JSON.stringify({
+        type: "step",
+        trajectory_id: "t1",
+        step: { step_id: 1, source: "agent", content: [{ type: "text", text }] },
+      }),
+    ].join("\n") + "\n"
+  );
+}

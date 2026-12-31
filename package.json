@@ -38,6 +38,8 @@
     "@effect/cli": "0.77.2",
     "@effect/platform": "0.97.4",
     "@effect/platform-node": "0.108.5",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1",
     "effect": "3.22.6"
   },
   "devDependencies": {

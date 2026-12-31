@@ -69,5 +69,23 @@ describe("CLI", () => {
     expect(evals.code).toBe(0);
     const evalText = await readFile(evalsOut, "utf8");
     expect(evalText).toContain("sess-cc-1");
-  });
+
+    const validate = await runCli(["validate", atifOut, "--json"], work);
+    expect(validate.code).toBe(0);
+    expect(JSON.parse(validate.stdout).ok).toBe(true);
+
+    const archiveOut = join(work, "export.atif.tar.zst");
+    const archived = await runCli(["export", "--in", store, "--format", "atif", "--out", archiveOut], work);
+    expect(archived.code).toBe(0);
+    const archiveReport = await runCli(["report", "--in", archiveOut, "--format", "json"], work);
+    expect(archiveReport.code).toBe(0);
+    expect(JSON.parse(archiveReport.stdout).session_count).toBe(3);
+
+    const eventsReport = await runCli(
+      ["report", "--in", join(FIXTURES, "atif", "session.atif-e.jsonl"), "--format", "json"],
+      work,
+    );
+    expect(eventsReport.code).toBe(0);
+    expect(JSON.parse(eventsReport.stdout).session_count).toBe(1);
+  }, 20000);
 });

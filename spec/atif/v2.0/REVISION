@@ -1,0 +1,11 @@
+repository: https://github.com/harbor-framework/atif
+commit: 19b2ecc0050fa49dcf5921daf2f50cd1877b493c
+spec: ATIF-v2.0
+released: 2026-12-18
+schemas:
+  - atif-record.schema.json
+  - canonical-actions.schema.json
+  - common-defs.schema.json
+fixtures:
+  - spec/v2.0/examples/session.atif.jsonl
+  - spec/v2.0/examples/session.atif-e.jsonl

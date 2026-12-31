@@ -1,4 +1,4 @@
-export type HarnessName = "claude-code" | "codex-cli" | "pi";
+export type HarnessName = "claude-code" | "codex-cli" | "pi" | "unknown";
 
 export type StepSource = "system" | "user" | "agent";
 

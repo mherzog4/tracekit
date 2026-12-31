@@ -20,7 +20,9 @@ bun src/cli.ts report --in .tracekit --format md
 
 # redacted exports (redaction is on by default)
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
+bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.tar.zst
 bun src/cli.ts export --in .tracekit --format evals --out evals.jsonl
+bun src/cli.ts validate trajectories.atif.jsonl
 ```
 
 Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to export raw text.
@@ -68,16 +70,23 @@ native sessions  →  harness adapters  →  normalized trajectories
 
 TraceKit emits consolidated `"trajectories"` documents (`schema_version: "ATIF-v2.0"`). Line 1 is a `meta` record. Body rows are `session`, `trajectory`, `step`, and namespaced `extension` records.
 
-Failure findings are written as extension rows under `io.tracekit.failures` (the TraceKit `tracekit.failures` namespace). Canonical action overlays (`shell_command`, `file_write`, `subagent`, …) are populated so detectors stay harness-agnostic.
+Failure findings are written as extension rows under the reverse-DNS namespace `io.tracekit.failures`. Session metadata uses `io.tracekit.session`. Readers still accept the older `tracekit.failures` and `io.github.mherzog4.tracekit.failures` namespaces; writers emit only the `io.tracekit.*` names.
 
-Validate any `.atif.jsonl` stream with the library:
+Canonical action overlays (`shell_command`, `file_write`, `multi`, `mcp`, …) are populated so detectors stay harness-agnostic. Exports replace text and JSON fields larger than 16 KiB with UTF-8 previews and record `original_bytes` in `modified_fields`. `tracekit export --format atif --out trajectories.atif.tar.zst` writes a portable archive whose first entry is `atif.jsonl`, followed by content-addressed blobs.
+
+Validate any ATIF file, including `.atif-e.jsonl` and `.atif.tar.zst`, with the CLI or library:
+
+```bash
+bun src/cli.ts validate trajectories.atif.jsonl
+bun src/cli.ts validate trajectories.atif.jsonl --json
+```
 
 ```ts
 import { validateAtifJsonl } from "tracekit";
 const result = validateAtifJsonl(text, { strict: true });
 ```
 
-The validator checks the live ATIF v2.0 envelope, record ordering, contiguous `step_id`s, content-part discriminators, canonical overlays, extension namespaces, and inclusive token accounting.
+The validator checks the live ATIF v2.0 envelope, the pinned official JSON Schema Draft 2020-12 files (`spec/atif/v2.0`, Harbor commit `19b2ecc0050fa49dcf5921daf2f50cd1877b493c`), record ordering, contiguous `step_id`s, content-part discriminators, canonical overlays, extension namespaces, and inclusive token accounting. Readers dispatch on the line-1 `meta.document_type`, never on the filename alone. Events documents are consolidated before report or export.
 
 ## Failure-mode detectors
 
