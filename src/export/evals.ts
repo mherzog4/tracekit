@@ -15,10 +15,13 @@ import {
 import { scoreTrajectory } from "./quality";
 import { EVAL_SCHEMA_VERSION, type EvalCase, type ExportProvenance } from "./types";
 
-export function sessionsToEvalCases(sessions: NormalizedSession[]): EvalCase[] {
+export function sessionsToEvalCases(
+  sessions: NormalizedSession[],
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): EvalCase[] {
   const cases: EvalCase[] = [];
   for (const session of sessions) {
-    const findings = runDetectors(session);
+    const findings = findingsFor(session);
     if (findings.length === 0) {
       const root = rootTrajectory(session);
       if (root) cases.push(successCase(session, root, findings));
@@ -44,8 +47,11 @@ export function sessionsToEvalCases(sessions: NormalizedSession[]): EvalCase[] {
   });
 }
 
-export function sessionsToEvalJsonl(sessions: NormalizedSession[]): string {
-  return toJsonl(sessionsToEvalCases(sessions));
+export function sessionsToEvalJsonl(
+  sessions: NormalizedSession[],
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): string {
+  return toJsonl(sessionsToEvalCases(sessions, findingsFor));
 }
 
 export function toJsonl(rows: unknown[]): string {

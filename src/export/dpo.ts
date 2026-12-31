@@ -13,10 +13,14 @@ import {
 } from "./quality";
 import { DPO_SCHEMA_VERSION, type DpoPair, type ExportProvenance } from "./types";
 
-export function sessionsToDpoPairs(sessions: NormalizedSession[], minQuality = 0): DpoPair[] {
+export function sessionsToDpoPairs(
+  sessions: NormalizedSession[],
+  minQuality = 0,
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): DpoPair[] {
   const pairs: DpoPair[] = [];
   for (const session of sessions) {
-    const findings = runDetectors(session);
+    const findings = findingsFor(session);
     pairs.push(...forkPairs(session, findings));
     pairs.push(...recoveryPairs(session, findings));
   }
@@ -29,8 +33,12 @@ export function sessionsToDpoPairs(sessions: NormalizedSession[], minQuality = 0
   });
 }
 
-export function sessionsToDpoJsonl(sessions: NormalizedSession[], minQuality = 0): string {
-  return toJsonl(sessionsToDpoPairs(sessions, minQuality));
+export function sessionsToDpoJsonl(
+  sessions: NormalizedSession[],
+  minQuality = 0,
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): string {
+  return toJsonl(sessionsToDpoPairs(sessions, minQuality, findingsFor));
 }
 
 function forkPairs(session: NormalizedSession, findings: Finding[]): DpoPair[] {

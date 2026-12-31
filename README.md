@@ -123,7 +123,9 @@ bun src/cli.ts export --in trajectories.atif.jsonl --check-redaction
 
 Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to print or export raw text.
 
-Ingest merges into an existing store by default. Use `--replace` to rewrite the index from the current run, `--concurrency N` to bound parallel session loads, and `--strict` to fail when any session is skipped. `--verbose` includes per-session diagnostics; the default ingest output is a summary.
+Ingest merges into an existing store by default and reparses only new or changed source files, including Claude subagent transcripts. Use `--replace` to rewrite the index from the current run, `--prune` to drop sessions whose source files disappeared, `--concurrency N` to bound parallel session loads, and `--strict` to fail when any session is skipped. `--verbose` includes per-session diagnostics; the default ingest output is a summary.
+
+Search the local index with `tracekit search <query> --in .tracekit`. Search prints JSON and redacts by default. Existing stores migrate automatically; `tracekit rebuild-index --in .tracekit` rebuilds the SQLite/FTS5 cache from stored ATIF files.
 
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
 
@@ -134,6 +136,8 @@ Ingest merges into an existing store by default. Use `--replace` to rewrite the 
 | `tracekit ingest` | Discover local sessions, normalize them to ATIF v2.0, and write `.tracekit/` |
 | `tracekit report` | Cluster deterministic failure modes and wasted tokens/cost |
 | `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, eval/SFT/DPO JSONL, or Harbor task directories |
+| `tracekit search` | Full-text search the local SQLite/FTS5 index; JSON and redacted by default |
+| `tracekit rebuild-index` | Rebuild `.tracekit/index.sqlite` from stored ATIF session files |
 | `tracekit validate` | Validate `.atif.jsonl`, `.atif-e.jsonl`, or `.atif.tar.zst` |
 
 Common flags:
@@ -143,7 +147,7 @@ Common flags:
 | `--path` | `ingest` | Explicit session file or directory; repeatable |
 | `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, or `pi` |
 | `--out` | `ingest`, `export` | Store directory or export path |
-| `--in` | `report`, `export` | Store directory or ATIF export |
+| `--in` | `report`, `export`, `search`, `rebuild-index` | Store directory or ATIF export |
 | `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
 | `--harbor-out` | `export` | Materialize Harbor task directories from `--format evals` |
 | `--min-quality` | `export` | Drop DPO pairs below this `0..1` score; requires `--format dpo` |
@@ -215,7 +219,7 @@ Ingest stores original, unredacted sessions in `.tracekit/` with private file pe
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, and pi into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
-- **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files.
+- **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
 
 ## Ingest scale benchmark
 

@@ -1,5 +1,5 @@
 import { runDetectors } from "../detectors/index";
-import type { NormalizedSession, NormalizedTrajectory } from "../model/types";
+import type { Finding, NormalizedSession, NormalizedTrajectory } from "../model/types";
 import { dedupExamples } from "./dedup";
 import { toJsonl } from "./evals";
 import { messageNearText, stepsToMessages } from "./messages";
@@ -7,10 +7,13 @@ import { isFailingTrajectory, isSuccessfulTrajectory, recoveredAfterFailure, sco
 import { SFT_SCHEMA_VERSION, type ExportProvenance, type SftExample } from "./types";
 
 
-export function sessionsToSftExamples(sessions: NormalizedSession[]): SftExample[] {
+export function sessionsToSftExamples(
+  sessions: NormalizedSession[],
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): SftExample[] {
   const rows: SftExample[] = [];
   for (const session of sessions) {
-    const findings = runDetectors(session);
+    const findings = findingsFor(session);
     for (const trajectory of session.trajectories) {
       if (!includeTrajectory(trajectory, findings, session)) continue;
       const messages = stepsToMessages(trajectory.steps);
@@ -34,8 +37,11 @@ export function sessionsToSftExamples(sessions: NormalizedSession[]): SftExample
   });
 }
 
-export function sessionsToSftJsonl(sessions: NormalizedSession[]): string {
-  return toJsonl(sessionsToSftExamples(sessions));
+export function sessionsToSftJsonl(
+  sessions: NormalizedSession[],
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): string {
+  return toJsonl(sessionsToSftExamples(sessions, findingsFor));
 }
 
 function includeTrajectory(

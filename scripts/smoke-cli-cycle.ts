@@ -97,6 +97,26 @@ export async function smokeCliCycle(options: {
     throw new Error(`${options.label} eval export missing fixture session`);
   }
 
+  for (const format of ["sft", "dpo"] as const) {
+    const out = join(work, `${format}.jsonl`);
+    const exportedFormat = await runCommand(
+      [...options.command, "export", "--in", store, "--format", format, "--out", out],
+      { cwd: work, env },
+    );
+    if (exportedFormat.code !== 0) {
+      throw new Error(`${options.label} ${format} export failed: ${exportedFormat.stderr || exportedFormat.stdout}`);
+    }
+  }
+
+  const search = await runCommand([...options.command, "search", "sess", "--in", store], { cwd: work, env });
+  if (search.code !== 0) {
+    throw new Error(`${options.label} search failed: ${search.stderr || search.stdout}`);
+  }
+  const searchJson = JSON.parse(search.stdout) as { ok?: boolean; command?: string; hits?: unknown };
+  if (searchJson.ok !== true || searchJson.command !== "search" || !Array.isArray(searchJson.hits)) {
+    throw new Error(`${options.label} search produced unexpected JSON: ${search.stdout}`);
+  }
+
   const validate = await runCommand([...options.command, "validate", atifOut, "--json"], { cwd: work, env });
   if (validate.code !== 0) {
     throw new Error(`${options.label} validate failed: ${validate.stderr || validate.stdout}`);

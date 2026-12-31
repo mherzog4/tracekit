@@ -5,6 +5,11 @@ import { rootCommand } from "./cli/commands";
 import { EXIT, formatError, usageError } from "./cli/errors";
 import { VERSION } from "./version";
 
+process.on("warning", (warning) => {
+  if (warning.name === "ExperimentalWarning" && /SQLite/i.test(warning.message)) return;
+  console.warn(warning);
+});
+
 const cli = Command.run(rootCommand, {
   name: "TraceKit",
   version: VERSION,

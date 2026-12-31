@@ -18,8 +18,18 @@ export function buildReport(
   sessions: NormalizedSession[],
   generatedAt = new Date().toISOString(),
   table: PriceTable = DEFAULT_PRICE_TABLE,
+  findings?: Finding[],
 ): ReportDocument {
-  const findings = sessions.flatMap((session) => runDetectors(session));
+  const resolved = findings ?? sessions.flatMap((session) => runDetectors(session));
+  return buildReportFromFindings(sessions, resolved, generatedAt, table);
+}
+
+export function buildReportFromFindings(
+  sessions: NormalizedSession[],
+  findings: Finding[],
+  generatedAt = new Date().toISOString(),
+  table: PriceTable = DEFAULT_PRICE_TABLE,
+): ReportDocument {
   const clusters = clusterFindings(findings);
   return {
     generated_at: generatedAt,

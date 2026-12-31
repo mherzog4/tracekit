@@ -19,6 +19,7 @@ export interface StoreIndex {
 
 export interface WriteStoreOptions {
   merge?: boolean;
+  locked?: boolean;
 }
 
 export async function writeStore(
@@ -89,7 +90,7 @@ export async function commitIndex(
   entries: StoreIndex["sessions"],
   options: WriteStoreOptions = {},
 ): Promise<StoreIndex> {
-  return withStoreLock(outDir, async () => {
+  const write = async () => {
     const merge = options.merge ?? true;
     const existing = merge ? await readIndexIfPresent(outDir) : emptyIndex();
     const byId = new Map(existing.sessions.map((entry) => [entry.session_id, entry]));
@@ -101,7 +102,8 @@ export async function commitIndex(
     };
     await writeFileAtomic(join(outDir, "index.json"), `${JSON.stringify(index, null, 2)}\n`, 0o600);
     return index;
-  });
+  };
+  return options.locked ? write() : withStoreLock(outDir, write);
 }
 
 export async function readStore(dir: string): Promise<NormalizedSession[]> {
@@ -222,7 +224,7 @@ function asIndex(value: unknown): StoreIndex | undefined {
   };
 }
 
-function resolveStoreFile(dir: string, file: string): string {
+export function resolveStoreFile(dir: string, file: string): string {
   if (isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
     throw new Error(`store index path escapes store directory: ${file}`);
   }
@@ -235,7 +237,7 @@ function resolveStoreFile(dir: string, file: string): string {
   return resolved;
 }
 
-async function withStoreLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+export async function withStoreLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const lockPath = join(dir, "index.lock");
   const started = Date.now();
