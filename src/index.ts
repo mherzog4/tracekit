@@ -1,6 +1,8 @@
 export { parseClaudeCodeSession } from "./adapters/claude-code";
 export { parseCodexSession } from "./adapters/codex-cli";
 export { parsePiSession } from "./adapters/pi";
+export { parseCursorSession } from "./adapters/cursor";
+export { parseDevinSession } from "./adapters/devin";
 export { discoverSessions } from "./adapters/discover";
 export { loadDiscoveredSessions, loadDiscoveredSessionsDetailed, loadOne } from "./adapters/load";
 export { runIngest, runRebuildIndex } from "./ingest/pipeline";

@@ -59,7 +59,16 @@ export function normalizeCommand(command: string): string {
 export function actionPath(action: NormalizedAction): string | undefined {
   if (action.path && action.path.length > 0) return action.path;
   const args = action.arguments;
-  for (const key of ["path", "file_path", "filePath", "target", "filename"]) {
+  for (const key of [
+    "path",
+    "file_path",
+    "filePath",
+    "target",
+    "target_file",
+    "targetFile",
+    "relative_workspace_path",
+    "filename",
+  ]) {
     const value = args[key];
     if (typeof value === "string" && value.length > 0) return value;
   }
@@ -84,7 +93,10 @@ export function isShellAction(action: NormalizedAction): boolean {
     name === "shell" ||
     name === "exec_command" ||
     name === "local_shell_call" ||
-    name === "run_terminal_cmd"
+    name === "run_terminal_cmd" ||
+    name === "exec" ||
+    name === "execute" ||
+    name === "run_command"
   );
 }
 
@@ -98,6 +110,8 @@ export function isEditAction(action: NormalizedAction): boolean {
     name === "apply_patch" ||
     name === "strreplace" ||
     name === "str_replace" ||
+    name === "search_replace" ||
+    name === "edit_file" ||
     name === "notebookedit"
   );
 }

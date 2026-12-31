@@ -119,4 +119,67 @@ describe("CLI", () => {
     expect(eventsReport.code).toBe(0);
     expect(JSON.parse(eventsReport.stdout).session_count).toBe(1);
   }, 20000);
+
+  test("ingests Cursor and Devin exports, then reports and validates ATIF", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-cursor-devin-"));
+    const store = join(work, "store");
+    const ingest = await runCli(
+      [
+        "ingest",
+        "--path",
+        join(FIXTURES, "cursor", "sess-cursor-1.jsonl"),
+        "--path",
+        join(FIXTURES, "cursor", "composer-export.json"),
+        "--path",
+        join(FIXTURES, "devin", "sess-devin-1.json"),
+        "--out",
+        store,
+      ],
+      work,
+    );
+    expect(ingest.code).toBe(0);
+    expect(JSON.parse(ingest.stdout).session_count).toBe(3);
+
+    const cursorOnly = await runCli(
+      ["ingest", "--path", join(FIXTURES, "cursor"), "--harness", "cursor", "--out", join(work, "cursor-store")],
+      work,
+    );
+    expect(cursorOnly.code).toBe(0);
+    expect(JSON.parse(cursorOnly.stdout).session_count).toBe(3);
+
+    const devinOnly = await runCli(
+      [
+        "ingest",
+        "--path",
+        join(FIXTURES, "devin", "sess-devin-chat.jsonl"),
+        "--harness",
+        "devin",
+        "--out",
+        join(work, "devin-store"),
+      ],
+      work,
+    );
+    expect(devinOnly.code).toBe(0);
+    expect(JSON.parse(devinOnly.stdout).session_count).toBe(1);
+
+    const report = await runCli(["report", "--in", store, "--format", "json"], work);
+    expect(report.code).toBe(0);
+    const reportJson = JSON.parse(report.stdout);
+    expect(reportJson.session_count).toBe(3);
+    expect(reportJson.findings.some((finding: { detector: string }) => finding.detector === "hallucinated_path_or_tool")).toBe(
+      true,
+    );
+
+    const atifOut = join(work, "cursor-devin.atif.jsonl");
+    const exported = await runCli(["export", "--in", store, "--format", "atif", "--out", atifOut], work);
+    expect(exported.code).toBe(0);
+    const atif = await readFile(atifOut, "utf8");
+    expect(atif).toContain("ATIF-v2.0");
+    expect(atif).toContain('"harness":"cursor"');
+    expect(atif).toContain('"harness":"devin"');
+
+    const validate = await runCli(["validate", atifOut, "--json"], work);
+    expect(validate.code).toBe(0);
+    expect(JSON.parse(validate.stdout).ok).toBe(true);
+  }, 20000);
 });

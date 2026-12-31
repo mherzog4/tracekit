@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { parseClaudeCodeSession } from "../src/adapters/claude-code";
 import { joinCodexSessions, parseCodexSession } from "../src/adapters/codex-cli";
+import { parseCursorSession } from "../src/adapters/cursor";
+import { parseDevinSession } from "../src/adapters/devin";
 import { linkPiParentSessions, parsePiSession } from "../src/adapters/pi";
 import { sessionToAtifJsonl } from "../src/atif/document";
 import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
@@ -413,5 +415,117 @@ describe("pi adapter", () => {
     const fork = session.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#t5"));
     const toolStep = session.trajectories[0]!.steps.find((step) => step.actions.some((action) => action.actionId === "call_t"));
     expect(fork?.parentStepId).toBe(toolStep?.stepId);
+  });
+});
+
+describe("Cursor adapter", () => {
+  test("maps agent transcript JSONL, Task subagents, and canonical tools", async () => {
+    const session = parseCursorSession({
+      path: join(FIXTURES, "cursor", "sess-cursor-1.jsonl"),
+      text: await readFixture("cursor", "sess-cursor-1.jsonl"),
+      subagents: [
+        {
+          path: join(FIXTURES, "cursor", "sess-cursor-1", "subagents", "agent-sub-1.jsonl"),
+          text: await readFixture("cursor", "sess-cursor-1", "subagents", "agent-sub-1.jsonl"),
+        },
+      ],
+    });
+    expect(session.harness).toBe("cursor");
+    expect(session.sessionId).toBe("sess-cursor-1");
+    expect(session.trajectories).toHaveLength(2);
+    const root = session.trajectories[0]!;
+    expect(root.steps[0]?.text).toBe("Fix the failing auth test in /tmp/demo-app.");
+    const actions = root.steps.flatMap((step) => step.actions);
+    expect(actions.find((item) => item.actionId === "call_read")?.canonicalType).toBe("file_read");
+    expect(actions.find((item) => item.actionId === "call_edit")?.canonicalType).toBe("file_write");
+    expect(actions.find((item) => item.actionId === "call_shell")?.canonicalType).toBe("shell_command");
+    expect(actions.find((item) => item.actionId === "call_shell")?.command).toBe("pytest tests/test_auth.py");
+    const child = session.trajectories[1]!;
+    expect(child.parentReason).toBe("subagent");
+    expect(child.parentTrajectoryId).toBe("sess-cursor-1");
+    expect(detectSubagentOrphan(session)).toEqual([]);
+    const atif = sessionToAtifJsonl(session);
+    expect(validateAtifJsonl(atif, { strict: true }).ok).toBe(true);
+    expect(atif).toContain('"canonical"');
+  });
+
+  test("maps composer JSON tool errors and inclusive usage", async () => {
+    const session = parseCursorSession({
+      path: join(FIXTURES, "cursor", "composer-export.json"),
+      text: await readFixture("cursor", "composer-export.json"),
+    });
+    expect(session.sessionId).toBe("sess-cursor-json");
+    expect(session.cwd).toBe("/tmp/demo-app");
+    const failed = session.trajectories[0]!.steps.flatMap((step) => step.actions)[0];
+    expect(failed?.errored).toBe(true);
+    expect(failed?.outputText).toContain("ENOENT");
+    expect(failed?.canonicalType).toBe("file_read");
+    const usage = session.trajectories[0]!.steps.find((step) => step.metrics?.costUsd === 0.0011);
+    expect(usage?.metrics?.inputTokens).toBe(100);
+    expect(usage?.metrics?.cacheReadTokens).toBe(20);
+    expect(validateAtifJsonl(sessionToAtifJsonl(session), { strict: true }).ok).toBe(true);
+  });
+
+  test("maps markdown chat exports and cancelled turns", async () => {
+    const markdown = parseCursorSession({
+      path: join(FIXTURES, "cursor", "chat-export.md"),
+      text: await readFixture("cursor", "chat-export.md"),
+    });
+    expect(markdown.sessionId).toBe("sess-cursor-md");
+    const write = markdown.trajectories[0]!.steps.flatMap((step) => step.actions)[0];
+    expect(write?.canonicalType).toBe("file_write");
+    expect(write?.path).toBe("/tmp/demo-app/src/health.ts");
+
+    const cancelled = parseCursorSession({
+      path: "cancelled.jsonl",
+      text: [
+        '{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Stop after this</user_query>"}]}}',
+        '{"role":"assistant","message":{"content":[{"type":"text","text":"Working"}]}}',
+        '{"type":"turn_ended","status":"aborted","error":"User aborted request"}',
+      ].join("\n"),
+    });
+    expect(cancelled.trajectories[0]?.status).toBe("cancelled");
+  });
+});
+
+describe("Devin adapter", () => {
+  test("maps ATIF v1.7 exports, tool errors, edits, and usage", async () => {
+    const session = parseDevinSession({
+      path: join(FIXTURES, "devin", "sess-devin-1.json"),
+      text: await readFixture("devin", "sess-devin-1.json"),
+    });
+    expect(session.harness).toBe("devin");
+    expect(session.sessionId).toBe("sess-devin-1");
+    expect(session.cwd).toBe("/tmp/demo-app");
+    const root = session.trajectories[0]!;
+    expect(root.steps[0]?.text).toBe("Fix the failing auth test.");
+    const missing = root.steps.flatMap((step) => step.actions).find((item) => item.actionId === "call_missing");
+    expect(missing?.errored).toBe(true);
+    expect(missing?.canonicalType).toBe("file_read");
+    const edit = root.steps.flatMap((step) => step.actions).find((item) => item.actionId === "call_edit");
+    expect(edit?.canonicalType).toBe("file_write");
+    const shell = root.steps.flatMap((step) => step.actions).find((item) => item.actionId === "call_exec");
+    expect(shell?.canonicalType).toBe("shell_command");
+    expect(shell?.exitCode).toBe(0);
+    const costed = root.steps.find((step) => step.metrics?.costUsd === 0.0024);
+    expect(costed?.metrics?.inputTokens).toBe(180);
+    expect(costed?.metrics?.cacheReadTokens).toBe(60);
+    const atif = sessionToAtifJsonl(session);
+    expect(validateAtifJsonl(atif, { strict: true }).ok).toBe(true);
+    const roundTrip = sessionsFromAtifJsonl(atif)[0]!;
+    expect(roundTrip.harness).toBe("devin");
+  });
+
+  test("maps chat-message JSONL tool results and exit codes", async () => {
+    const session = parseDevinSession({
+      path: join(FIXTURES, "devin", "sess-devin-chat.jsonl"),
+      text: await readFixture("devin", "sess-devin-chat.jsonl"),
+    });
+    const shell = session.trajectories[0]!.steps.flatMap((step) => step.actions)[0];
+    expect(shell?.command).toBe("ls /tmp/demo-app");
+    expect(shell?.exitCode).toBe(0);
+    expect(shell?.errored).toBe(false);
+    expect(session.trajectories[0]?.status).toBe("completed");
+    expect(validateAtifJsonl(sessionToAtifJsonl(session), { strict: true }).ok).toBe(true);
   });
 });

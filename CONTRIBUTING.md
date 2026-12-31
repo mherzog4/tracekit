@@ -1,6 +1,6 @@
 # Contributing to TraceKit
 
-TraceKit is a cross-harness coding-agent debugger. It normalizes Claude Code, Codex CLI, and pi sessions to ATIF v2.0, clusters deterministic failure modes, and exports redacted trajectories.
+TraceKit is a cross-harness coding-agent debugger. It normalizes Claude Code, Codex CLI, pi, Cursor, and Devin sessions to ATIF v2.0, clusters deterministic failure modes, and exports redacted trajectories.
 
 This guide covers local setup, adding a pure TypeScript detector without learning Effect, adding a harness adapter, and anonymizing fixtures.
 
@@ -242,7 +242,7 @@ Adapter checklist:
 
 ## Anonymize fixtures
 
-**Do not commit real session data.** That includes raw Claude Code, Codex CLI, pi, or other harness logs from a personal machine, customer environment, or production agent.
+**Do not commit real session data.** That includes raw Claude Code, Codex CLI, pi, Cursor, Devin, or other harness logs from a personal machine, customer environment, or production agent.
 
 Committed fixtures under `test/fixtures/` and `benchmarks/detectors/` must be synthetic or fully anonymized.
 

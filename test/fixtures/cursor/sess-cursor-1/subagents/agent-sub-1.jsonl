@@ -1,0 +1,4 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Find the auth test</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","id":"call_sub_read","name":"Read","input":{"path":"/tmp/demo-app/tests/test_auth.py"}}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Found tests/test_auth.py"}]}}
+{"type":"turn_ended","status":"success"}

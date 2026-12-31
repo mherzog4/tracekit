@@ -44,7 +44,7 @@ import {
   usageError,
 } from "./errors";
 
-const harnessChoice = ["claude-code", "codex-cli", "pi"] as const;
+const harnessChoice = ["claude-code", "codex-cli", "pi", "cursor", "devin"] as const;
 const severityChoice = ["low", "medium", "high", "critical"] as const;
 const detectorChoice = DETECTOR_IDS;
 

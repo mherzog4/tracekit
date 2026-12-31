@@ -1,0 +1,5 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<user_query>Fix the failing auth test in /tmp/demo-app.</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"I'll inspect the repo and spawn a helper."},{"type":"tool_use","id":"call_read","name":"Read","input":{"path":"/tmp/demo-app/src/auth.ts"}},{"type":"tool_use","id":"call_task","name":"Task","input":{"prompt":"Find the auth test","description":"explorer"}}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","id":"call_edit","name":"StrReplace","input":{"path":"/tmp/demo-app/src/auth.ts","old_string":"return false","new_string":"return true"}},{"type":"tool_use","id":"call_shell","name":"run_terminal_cmd","input":{"command":"pytest tests/test_auth.py"}}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Updated the auth helper and ran pytest."}]}}
+{"type":"turn_ended","status":"success"}

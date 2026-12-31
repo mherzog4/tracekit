@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { missingPathError } from "../cli/errors";
 import { readFirstNonEmptyLine, readSessionTextStreamed } from "../io/lines";
 import type { HarnessName } from "../model/types";
+import { looksLikeCursorExport } from "./cursor";
+import { looksLikeDevinExport } from "./devin";
 
 export interface DiscoveredSession {
   harness: HarnessName;
@@ -29,6 +31,8 @@ export interface DiscoverOptions {
   claudeRoot?: string;
   codexRoot?: string;
   piRoot?: string;
+  cursorRoot?: string;
+  devinRoot?: string;
 }
 
 export async function discoverSessions(options: DiscoverOptions = {}): Promise<DiscoveredSession[]> {
@@ -63,6 +67,14 @@ export async function discoverSessionsDetailed(options: DiscoverOptions = {}): P
   if (harnesses.includes("pi")) {
     found.push(...(await discoverPi(options.piRoot ?? join(home, ".pi", "agent"))));
   }
+  if (harnesses.includes("cursor")) {
+    found.push(
+      ...(await discoverCursor(options.cursorRoot ?? process.env["CURSOR_HOME"] ?? join(home, ".cursor"))),
+    );
+  }
+  if (harnesses.includes("devin")) {
+    found.push(...(await discoverDevin(devinCliRoot(home, options.devinRoot))));
+  }
   return { sessions: dedupe(found), skipped };
 }
 
@@ -83,7 +95,7 @@ async function discoverFromExplicitPath(
   if (!info) return [];
   if (info.isFile()) {
     const sniffed = await sniffHarnessDetailed(path);
-    const harness = sniffed.harness ?? inferHarness(path, options.harnesses);
+    const harness = sniffed.harness ?? inferHarness(path, options.harnesses) ?? forcedHarness(path, options.harnesses);
     if (!harness) {
       skipped.push({
         path,
@@ -93,8 +105,13 @@ async function discoverFromExplicitPath(
       return [];
     }
     if (options.harnesses && !options.harnesses.includes(harness)) return [];
-    const related = harness === "claude-code" ? await claudeRelated(path) : [];
-    return [{ harness, path, relatedPaths: related }];
+    return [{ harness, path, relatedPaths: await relatedPathsFor(harness, path) }];
+  }
+  if (await isCursorRoot(path)) {
+    return discoverCursor(path);
+  }
+  if (await isDevinRoot(path)) {
+    return discoverDevin(path);
   }
   if (await isClaudeRoot(path)) {
     return discoverClaude(path);
@@ -108,11 +125,12 @@ async function discoverFromExplicitPath(
   const files = await walk(path);
   const found: DiscoveredSession[] = [];
   for (const file of files) {
-    if (!/\.jsonl(?:\.zst)?$/.test(file)) continue;
-    if (isClaudeSubagentPath(file)) continue;
+    if (!isSessionCandidate(file)) continue;
+    if (isClaudeSubagentPath(file) || isCursorSubagentPath(file)) continue;
     const sniffed = await sniffHarnessDetailed(file);
     const harness = sniffed.harness ?? inferHarness(file, options.harnesses);
     if (!harness) {
+      if (isOptionalExportFile(file)) continue;
       skipped.push({
         path: file,
         code: sniffed.corrupt ? "corrupt" : "unrecognized",
@@ -121,14 +139,15 @@ async function discoverFromExplicitPath(
       continue;
     }
     if (options.harnesses && !options.harnesses.includes(harness)) continue;
-    const related = harness === "claude-code" ? await claudeRelated(file) : [];
-    found.push({ harness, path: file, relatedPaths: related });
+    found.push({ harness, path: file, relatedPaths: await relatedPathsFor(harness, file) });
   }
   return found;
 }
 
 async function isClaudeRoot(path: string): Promise<boolean> {
-  return path.endsWith(".claude") || (await exists(join(path, "projects")));
+  if (path.endsWith(".claude")) return true;
+  if (await isCursorRoot(path)) return false;
+  return exists(join(path, "projects"));
 }
 
 async function isCodexRoot(path: string): Promise<boolean> {
@@ -194,6 +213,99 @@ async function discoverPi(root: string): Promise<DiscoveredSession[]> {
     .map((file) => ({ harness: "pi" as const, path: file, relatedPaths: [] }));
 }
 
+async function isCursorRoot(path: string): Promise<boolean> {
+  const normalized = path.replace(/\\/g, "/");
+  if (normalized.endsWith("/.cursor") || normalized.endsWith(".cursor") || normalized.endsWith("/agent-transcripts")) {
+    return true;
+  }
+  const projects = join(path, "projects");
+  if (!(await exists(projects))) return false;
+  const files = await walk(projects);
+  return files.some((file) => file.replace(/\\/g, "/").includes("/agent-transcripts/"));
+}
+
+async function isDevinRoot(path: string): Promise<boolean> {
+  const normalized = path.replace(/\\/g, "/");
+  if (normalized.endsWith("/devin/cli") || normalized.endsWith("/transcripts")) return true;
+  const transcripts = join(path, "transcripts");
+  if (!(await exists(transcripts))) return false;
+  const files = await readdir(transcripts).catch(() => []);
+  return files.some((name) => name.endsWith(".json"));
+}
+
+async function discoverCursor(root: string): Promise<DiscoveredSession[]> {
+  const projects = (await exists(join(root, "projects"))) ? join(root, "projects") : root;
+  if (!(await exists(projects))) return [];
+  const files = await walk(projects);
+  const found: DiscoveredSession[] = [];
+  for (const file of files) {
+    if (!/\.(jsonl|txt)$/i.test(file)) continue;
+    if (!file.replace(/\\/g, "/").includes("/agent-transcripts/")) continue;
+    if (isCursorSubagentPath(file)) continue;
+    found.push({ harness: "cursor", path: file, relatedPaths: await cursorRelated(file) });
+  }
+  return found;
+}
+
+async function discoverDevin(root: string): Promise<DiscoveredSession[]> {
+  const transcripts = (await exists(join(root, "transcripts"))) ? join(root, "transcripts") : root;
+  if (!(await exists(transcripts))) return [];
+  const files = await walk(transcripts);
+  return files
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => ({ harness: "devin" as const, path: file, relatedPaths: [] }));
+}
+
+async function cursorRelated(sessionPath: string): Promise<string[]> {
+  const dir = sessionPath.replace(/\.(jsonl|txt)$/i, "");
+  const nested = join(dir, "subagents");
+  const sibling = join(sessionPath.split(/[\\/]/).slice(0, -1).join("/") || ".", "subagents");
+  const roots = [nested, sibling];
+  const related: string[] = [];
+  for (const subagents of roots) {
+    if (!(await exists(subagents))) continue;
+    const files = await walk(subagents);
+    related.push(...files.filter((file) => /\.(jsonl|txt)$/i.test(file)));
+  }
+  return [...new Set(related)];
+}
+
+async function relatedPathsFor(harness: HarnessName, path: string): Promise<string[]> {
+  if (harness === "claude-code") return claudeRelated(path);
+  if (harness === "cursor") return cursorRelated(path);
+  return [];
+}
+
+export function isCursorSubagentPath(path: string): boolean {
+  return /(?:^|[\\/])agent-transcripts(?:[\\/].*)?[\\/]subagents(?:[\\/]|$)/i.test(path) ||
+    (/(?:^|[\\/])subagents(?:[\\/]|$)/i.test(path) && /(?:^|[\\/])cursor(?:[\\/]|$)/i.test(path));
+}
+
+function isSessionCandidate(path: string): boolean {
+  return /\.(jsonl(?:\.zst)?|json|md|txt)$/i.test(path);
+}
+
+function isOptionalExportFile(path: string): boolean {
+  return /\.(json|md|txt)$/i.test(path);
+}
+
+function forcedHarness(path: string, allowed?: HarnessName[]): HarnessName | undefined {
+  if (!allowed || allowed.length !== 1) return undefined;
+  const harness = allowed[0];
+  if (harness !== "cursor" && harness !== "devin") return undefined;
+  if (harness === "cursor" && /\.(jsonl|json|md|txt)$/i.test(path)) return "cursor";
+  if (harness === "devin" && /\.(jsonl|json)$/i.test(path)) return "devin";
+  return undefined;
+}
+
+function devinCliRoot(home: string, override?: string): string {
+  if (override) return override;
+  if (process.env["DEVIN_HOME"]) return process.env["DEVIN_HOME"]!;
+  const xdg = process.env["XDG_DATA_HOME"];
+  if (xdg) return join(xdg, "devin", "cli");
+  return join(home, ".local", "share", "devin", "cli");
+}
+
 function inferHarness(path: string, allowed?: HarnessName[]): HarnessName | undefined {
   const normalized = path.replace(/\\/g, "/");
   const candidates: HarnessName[] = [];
@@ -201,6 +313,16 @@ function inferHarness(path: string, allowed?: HarnessName[]): HarnessName | unde
   if (normalized.includes("/.codex/") || /rollout-.*\.jsonl/.test(normalized)) candidates.push("codex-cli");
   if (normalized.includes("/.pi/") || normalized.includes("/sessions/--")) {
     candidates.push("pi");
+  }
+  if (
+    normalized.includes("/.cursor/") ||
+    normalized.includes("/cursor/") ||
+    normalized.includes("/agent-transcripts/")
+  ) {
+    candidates.push("cursor");
+  }
+  if (normalized.includes("/devin/") || /\/transcripts\/[^/]+\.json$/.test(normalized)) {
+    candidates.push("devin");
   }
   const filtered = allowed ? candidates.filter((item) => allowed.includes(item)) : candidates;
   return filtered[0];
@@ -210,6 +332,19 @@ async function sniffHarnessDetailed(
   path: string,
 ): Promise<{ harness?: HarnessName; corrupt: boolean }> {
   try {
+    if (/\.(json|md|txt)$/i.test(path) || path.toLowerCase().endsWith(".jsonl")) {
+      const text = await readSessionText(path);
+      if (!text.trim()) return { corrupt: false };
+      const cursorHit = looksLikeCursorExport(text, path);
+      const devinHit = looksLikeDevinExport(text, path);
+      if (cursorHit && !devinHit) return { harness: "cursor", corrupt: false };
+      if (devinHit && !cursorHit) return { harness: "devin", corrupt: false };
+      if (cursorHit && devinHit) {
+        const normalized = path.replace(/\\/g, "/").toLowerCase();
+        if (normalized.includes("/devin/")) return { harness: "devin", corrupt: false };
+        return { harness: "cursor", corrupt: false };
+      }
+    }
     const first = await readFirstNonEmptyLine(path);
     if (!first) return { corrupt: false };
     const record = JSON.parse(first) as Record<string, unknown>;
@@ -218,8 +353,16 @@ async function sniffHarnessDetailed(
     if (record["sessionId"] !== undefined || record["parentUuid"] !== undefined) {
       return { harness: "claude-code", corrupt: false };
     }
+    if (record["role"] === "user" || record["role"] === "assistant" || record["type"] === "turn_ended") {
+      return { harness: "cursor", corrupt: false };
+    }
     return { corrupt: false };
   } catch {
+    if (/\.(md|txt)$/i.test(path)) {
+      const text = await readSessionText(path).catch(() => "");
+      if (looksLikeCursorExport(text, path)) return { harness: "cursor", corrupt: false };
+      return { corrupt: false };
+    }
     return { corrupt: true };
   }
 }
