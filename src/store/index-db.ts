@@ -58,13 +58,7 @@ export async function ensureIndex(dir: string): Promise<void> {
     await rebuildIndex(dir);
     return;
   }
-  const db = await openSqlite(dbPath, { readonly: true });
-  let version = 0;
-  try {
-    version = schemaVersion(db);
-  } finally {
-    db.close();
-  }
+  const version = await readSchemaVersion(dbPath);
   if (version !== INDEX_SCHEMA_VERSION) {
     await rebuildIndex(dir);
     return;
@@ -98,6 +92,8 @@ export async function rebuildIndex(dir: string, options: { locked?: boolean } = 
         setMeta(db, "schema_version", String(INDEX_SCHEMA_VERSION));
         setMeta(db, "detector_version", DETECTOR_SET_VERSION);
       });
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      db.exec("PRAGMA journal_mode = DELETE");
     } finally {
       db.close();
     }
@@ -106,6 +102,8 @@ export async function rebuildIndex(dir: string, options: { locked?: boolean } = 
     await unlinkIfExists(`${dbPath}-shm`);
     const { rename } = await import("node:fs/promises");
     await rename(tmpPath, dbPath);
+    await unlinkIfExists(`${tmpPath}-wal`);
+    await unlinkIfExists(`${tmpPath}-shm`);
     await privatizeIndexFiles(dir);
   };
   if (options.locked) await rebuild();
@@ -365,6 +363,24 @@ export async function privatizeIndexFiles(dir: string): Promise<void> {
   await chmod(dir, 0o700).catch(() => undefined);
   for (const name of [INDEX_DB_NAME, `${INDEX_DB_NAME}-wal`, `${INDEX_DB_NAME}-shm`, "index.json"]) {
     await chmod(join(dir, name), 0o600).catch(() => undefined);
+  }
+}
+
+async function readSchemaVersion(dbPath: string): Promise<number> {
+  try {
+    const db = await openSqlite(dbPath, { readonly: true });
+    try {
+      return schemaVersion(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    const db = await openSqlite(dbPath);
+    try {
+      return schemaVersion(db);
+    } finally {
+      db.close();
+    }
   }
 }
 
