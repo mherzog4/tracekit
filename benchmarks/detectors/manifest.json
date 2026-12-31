@@ -1,0 +1,19 @@
+{
+  "detectors": [
+    "shell_retry_loop",
+    "edit_thrash",
+    "context_rot_post_compaction",
+    "hallucinated_path_or_tool",
+    "verification_skip",
+    "token_burn_no_progress",
+    "subagent_orphan",
+    "human_bailout"
+  ],
+  "syntheticCases": 96,
+  "heldOutCases": 13,
+  "harnesses": [
+    "claude-code",
+    "codex-cli",
+    "pi"
+  ]
+}

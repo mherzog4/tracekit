@@ -1,0 +1,3 @@
+{"type":"session","version":9,"id":"pi-unsupported","timestamp":"2026-10-30T12:40:00.000Z","cwd":"/tmp/demo-app"}
+{"type":"message","id":"u1","parentId":null,"timestamp":"2026-10-30T12:40:01.000Z","message":{"role":"user","content":"Hi"}}
+{"type":"message","timestamp":"2026-10-30T12:40:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"no id"}]}}

@@ -1,3 +1,4 @@
+import { normalizeClusterKey } from "../detectors/pure";
 import type { DetectorId, Finding, Severity } from "../model/types";
 
 export interface FailureCluster {
@@ -21,7 +22,7 @@ const SEVERITY_RANK: Record<Severity, number> = {
 export function clusterFindings(findings: Finding[]): FailureCluster[] {
   const groups = new Map<string, Finding[]>();
   for (const finding of findings) {
-    const key = `${finding.detector}::${finding.clusterKey}`;
+    const key = `${finding.detector}::${normalizeClusterKey(finding.clusterKey)}`;
     const list = groups.get(key) ?? [];
     list.push(finding);
     groups.set(key, list);
@@ -36,7 +37,7 @@ export function clusterFindings(findings: Finding[]): FailureCluster[] {
     clusters.push({
       clusterId: key,
       detector: first.detector,
-      clusterKey: first.clusterKey,
+      clusterKey: normalizeClusterKey(first.clusterKey),
       severity,
       count: group.length,
       sessionIds: unique(group.map((finding) => finding.sessionId)),

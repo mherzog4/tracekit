@@ -1,0 +1,6 @@
+{"timestamp":"2026-10-30T11:20:00Z","type":"session_meta","payload":{"id":"cx-abort","session_id":"cx-abort","cwd":"/tmp/demo-app","source":"cli"}}
+{"timestamp":"2026-10-30T11:20:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-10-30T11:20:02Z","type":"event_msg","payload":{"type":"user_message","message":"Run the long job"}}
+{"timestamp":"2026-10-30T11:20:03Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"sleep 30\"}","call_id":"call_sleep"}}
+{"timestamp":"2026-10-30T11:20:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_sleep","output":{"content":"still running","success":false}}}
+{"timestamp":"2026-10-30T11:20:05Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1","reason":"interrupted"}}

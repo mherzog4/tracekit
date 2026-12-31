@@ -260,6 +260,16 @@ function stepRecord(
           },
         }
       : {}),
+    ...(step.model ? { model: { name: step.model } } : {}),
+    ...(step.branchSummary
+      ? {
+          extensions: {
+            "io.tracekit.pi": {
+              branch_summary: step.branchSummary,
+            },
+          },
+        }
+      : {}),
     ...(step.stopReason ? { stop_reason: step.stopReason } : {}),
     ...(step.metrics ? { metrics: metricsToAtif(step.metrics) } : {}),
   };

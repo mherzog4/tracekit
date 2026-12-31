@@ -1,0 +1,10 @@
+{
+  "synthetic": {
+    "minPrecision": 0.9,
+    "minRecall": 0.9,
+    "minF1": 0.9
+  },
+  "heldOut": {
+    "reportOnly": true
+  }
+}

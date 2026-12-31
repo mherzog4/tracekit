@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { parseClaudeCodeSession } from "../src/adapters/claude-code";
-import { parseCodexSession } from "../src/adapters/codex-cli";
-import { parsePiSession } from "../src/adapters/pi";
+import { joinCodexSessions, parseCodexSession } from "../src/adapters/codex-cli";
+import { linkPiParentSessions, parsePiSession } from "../src/adapters/pi";
 import { sessionToAtifJsonl } from "../src/atif/document";
+import { sessionsFromAtifJsonl } from "../src/atif/from-atif";
 import { validateAtifJsonl } from "../src/atif/validator";
 import { parseJsonl } from "../src/adapters/jsonl";
+import { detectContextRotPostCompaction } from "../src/detectors/context_rot_post_compaction";
+import { detectSubagentOrphan } from "../src/detectors/subagent_orphan";
 import { FIXTURES, readFixture } from "./helpers";
 
 describe("Claude Code adapter", () => {
@@ -41,6 +44,150 @@ describe("Claude Code adapter", () => {
     expect(child.steps.some((step) => step.text.includes("Found tests/test_auth.py"))).toBe(true);
     const atif = sessionToAtifJsonl(session);
     expect(validateAtifJsonl(atif, { strict: true }).ok).toBe(true);
+  });
+
+  test("detects structural compaction and ignores ordinary compact mentions", async () => {
+    const session = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-compact.jsonl"),
+      sessionText: await readFixture("claude-code", "sess-cc-compact.jsonl"),
+    });
+    const root = session.trajectories[0]!;
+    const compactSteps = root.steps.filter((step) => step.compaction);
+    expect(compactSteps).toHaveLength(1);
+    expect(compactSteps[0]?.compaction?.tokensBefore).toBe(12000);
+    expect(root.steps.some((step) => step.text.includes("make this function compact"))).toBe(true);
+    expect(detectContextRotPostCompaction(session)).toEqual([]);
+  });
+
+  test("represents rewound Claude histories as fork trajectories", async () => {
+    const session = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-rewind.jsonl"),
+      sessionText: await readFixture("claude-code", "sess-cc-rewind.jsonl"),
+    });
+    expect(session.trajectories.length).toBe(2);
+    const trunk = session.trajectories[0]!;
+    const fork = session.trajectories.find((trajectory) => trajectory.parentReason === "fork");
+    expect(trunk.steps.some((step) => step.text.includes("signup form"))).toBe(true);
+    expect(trunk.steps.some((step) => step.text.includes("I'll add a login form."))).toBe(false);
+    expect(fork?.steps.some((step) => step.text.includes("login form"))).toBe(true);
+    expect(fork?.parentStepId).toBeGreaterThan(0);
+  });
+
+  test("maps interrupted runs, shell exit codes, and per-step models", async () => {
+    const interrupted = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-interrupt.jsonl"),
+      sessionText: await readFixture("claude-code", "sess-cc-interrupt.jsonl"),
+    });
+    expect(interrupted.trajectories[0]?.status).toBe("cancelled");
+    const bash = interrupted.trajectories[0]?.steps.flatMap((step) => step.actions)[0];
+    expect(bash?.exitCode).toBe(2);
+    expect(bash?.errored).toBe(true);
+
+    const switched = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-model.jsonl"),
+      sessionText: await readFixture("claude-code", "sess-cc-model.jsonl"),
+    });
+    const models = switched.trajectories[0]!.steps.filter((step) => step.source === "agent").map((step) => step.model);
+    expect(models).toEqual(["claude-sonnet-4-5", "claude-opus-4-5"]);
+    const sonnet = switched.trajectories[0]!.steps.find((step) => step.model === "claude-sonnet-4-5");
+    expect(sonnet?.metrics?.outputTokens).toBe(9);
+  });
+
+  test("links nested subagents to the spawning parent action", async () => {
+    const session = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-nested.jsonl"),
+      sessionText: await readFixture("claude-code", "sess-cc-nested.jsonl"),
+      subagents: [
+        {
+          path: join(FIXTURES, "claude-code", "sess-cc-nested", "subagents", "agent-ag-parent.jsonl"),
+          text: await readFixture("claude-code", "sess-cc-nested", "subagents", "agent-ag-parent.jsonl"),
+          metaText: await readFixture("claude-code", "sess-cc-nested", "subagents", "agent-ag-parent.meta.json"),
+        },
+        {
+          path: join(FIXTURES, "claude-code", "sess-cc-nested", "subagents", "agent-ag-child.jsonl"),
+          text: await readFixture("claude-code", "sess-cc-nested", "subagents", "agent-ag-child.jsonl"),
+          metaText: await readFixture("claude-code", "sess-cc-nested", "subagents", "agent-ag-child.meta.json"),
+        },
+      ],
+    });
+    const parent = session.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("/ag-parent"));
+    const child = session.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("/ag-child"));
+    expect(parent?.parentTrajectoryId).toBe("sess-cc-nested");
+    expect(child?.parentTrajectoryId).toBe(parent?.trajectoryId);
+    expect(child?.parentStepId).toBeDefined();
+    expect(detectSubagentOrphan(session)).toEqual([]);
+  });
+
+  test("links legacy inline sidechain subagents", async () => {
+    const session = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-inline.jsonl"),
+      sessionText: await readFixture("claude-code", "sess-cc-inline.jsonl"),
+    });
+    const child = session.trajectories.find((trajectory) => trajectory.parentReason === "subagent");
+    expect(child?.parentTrajectoryId).toBe("sess-cc-inline");
+    expect(child?.steps.some((step) => step.text.includes("inline helper done"))).toBe(true);
+    expect(session.trajectories[0]?.steps.some((step) => step.text.includes("inline helper done"))).toBe(false);
+  });
+
+  test("ignores progress leaves, resumed status, and rewound subagent parents", () => {
+    const progress = parseClaudeCodeSession({
+      sessionPath: "progress.jsonl",
+      sessionText: [
+        '{"parentUuid":null,"uuid":"p-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-progress","message":{"role":"user","content":"Run ls"}}',
+        '{"parentUuid":"p-1","uuid":"p-2","type":"assistant","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-progress","message":{"id":"msg_p","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"tool_use","id":"toolu_ls","name":"Bash","input":{"command":"ls"}}],"stop_reason":"tool_use","usage":{"input_tokens":4,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+        '{"parentUuid":"p-2","uuid":"p-3","type":"progress","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-progress","data":{"type":"bash_progress"}}',
+        '{"parentUuid":"p-2","uuid":"p-4","type":"user","timestamp":"2026-10-30T10:00:03Z","sessionId":"sess-progress","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ls","content":"ok","is_error":false}]}}',
+        '{"parentUuid":"p-4","uuid":"p-5","type":"assistant","timestamp":"2026-10-30T10:00:04Z","sessionId":"sess-progress","message":{"id":"msg_p2","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Listed."}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+      ].join("\n"),
+    });
+    expect(progress.trajectories).toHaveLength(1);
+
+    const resumed = parseClaudeCodeSession({
+      sessionPath: "resume.jsonl",
+      sessionText: [
+        '{"parentUuid":null,"uuid":"r-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-resume","message":{"role":"user","content":"Start"}}',
+        '{"parentUuid":"r-1","uuid":"r-2","type":"user","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-resume","message":{"role":"user","content":"[Request interrupted by user]"}}',
+        '{"parentUuid":"r-2","uuid":"r-3","type":"user","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-resume","message":{"role":"user","content":"Try again"}}',
+        '{"parentUuid":"r-3","uuid":"r-4","type":"assistant","timestamp":"2026-10-30T10:00:03Z","sessionId":"sess-resume","message":{"id":"msg_r","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+      ].join("\n"),
+    });
+    expect(resumed.trajectories[0]?.status).toBe("completed");
+
+    const rewound = parseClaudeCodeSession({
+      sessionPath: "rewind-sub.jsonl",
+      sessionText: [
+        '{"parentUuid":null,"uuid":"w-1","type":"user","timestamp":"2026-10-30T10:00:00Z","sessionId":"sess-rewind-sub","message":{"role":"user","content":"Delegate"}}',
+        '{"parentUuid":"w-1","uuid":"w-2","type":"assistant","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-rewind-sub","message":{"id":"msg_w","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"tool_use","id":"toolu_spawn","name":"Task","input":{"prompt":"help"}}],"stop_reason":"tool_use","usage":{"input_tokens":4,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+        '{"parentUuid":"w-2","uuid":"w-3","type":"user","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-rewind-sub","toolUseResult":{"agentId":"ag-rewind"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_spawn","content":"done","is_error":false}]}}',
+        '{"parentUuid":"w-1","uuid":"w-4","type":"user","timestamp":"2026-10-30T10:00:03Z","sessionId":"sess-rewind-sub","message":{"role":"user","content":"Never mind, continue without a helper"}}',
+        '{"parentUuid":"w-4","uuid":"w-5","type":"assistant","timestamp":"2026-10-30T10:00:04Z","sessionId":"sess-rewind-sub","message":{"id":"msg_w2","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Continuing."}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+      ].join("\n"),
+      subagents: [
+        {
+          path: "agent-ag-rewind.jsonl",
+          text: '{"parentUuid":null,"uuid":"s-1","type":"user","timestamp":"2026-10-30T10:00:01Z","sessionId":"sess-rewind-sub","message":{"role":"user","content":"help"}}\n{"parentUuid":"s-1","uuid":"s-2","type":"assistant","timestamp":"2026-10-30T10:00:02Z","sessionId":"sess-rewind-sub","message":{"id":"msg_s","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"helped"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}',
+          metaText: '{"toolUseId":"toolu_spawn"}',
+        },
+      ],
+    });
+    const child = rewound.trajectories.find((trajectory) => trajectory.parentReason === "subagent");
+    const owner = rewound.trajectories.find((trajectory) => trajectory.trajectoryId === child?.parentTrajectoryId);
+    expect(owner?.parentReason).toBe("fork");
+    expect(child?.parentStepId).toBeDefined();
+  });
+
+  test("reports torn final lines separately from blank and malformed records", async () => {
+    const text = await readFixture("claude-code", "sess-cc-torn.jsonl");
+    const parsed = parseJsonl(text, { tolerateTornFinalLine: true });
+    expect(parsed.tornFinalLine).toBe(true);
+    expect(parsed.skippedBlank).toBe(1);
+    expect(parsed.skippedMalformed).toBe(0);
+    const session = parseClaudeCodeSession({
+      sessionPath: join(FIXTURES, "claude-code", "sess-cc-torn.jsonl"),
+      sessionText: text,
+    });
+    expect(session.diagnostics?.tornFinalLine).toBe(true);
+    expect(session.diagnostics?.skippedBlank).toBe(1);
   });
 });
 
@@ -87,6 +234,78 @@ describe("Codex CLI adapter", () => {
     const tokens = root.steps.reduce((sum, step) => sum + (step.metrics?.inputTokens ?? 0), 0);
     expect(tokens).toBe(25000);
   });
+
+  test("joins Codex subagents, prefers structured exit codes, and maps aborts", async () => {
+    const parent = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-10-00-cx-parent.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-parent.jsonl"),
+    });
+    const child = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl"),
+    });
+    const joined = joinCodexSessions([parent, child]);
+    expect(joined).toHaveLength(1);
+    expect(joined[0]?.trajectories).toHaveLength(2);
+    expect(joined[0]?.trajectories[1]?.parentTrajectoryId).toBe("cx-parent");
+    expect(detectSubagentOrphan(joined[0]!)).toEqual([]);
+    const tokens = joined[0]!.trajectories[0]!.steps.reduce((sum, step) => sum + (step.metrics?.inputTokens ?? 0), 0);
+    expect(tokens).toBe(150);
+    const listing = joined[0]!.trajectories[1]!.steps.flatMap((step) => step.actions)[0];
+    expect(listing?.exitCode).toBe(0);
+    expect(listing?.errored).toBe(false);
+
+    const aborted = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-20-00-cx-abort.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-20-00-cx-abort.jsonl"),
+    });
+    expect(aborted.trajectories[0]?.status).toBe("cancelled");
+  });
+
+  test("keeps event-only Codex turns and does not flag successful error wording", async () => {
+    const session = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-30-00-cx-mixed.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-30-00-cx-mixed.jsonl"),
+    });
+    const users = session.trajectories[0]!.steps.filter((step) => step.source === "user").map((step) => step.text);
+    expect(users).toEqual(["First turn from events only", "Second turn", "Second turn"]);
+    const action = session.trajectories[0]!.steps.flatMap((step) => step.actions)[0];
+    expect(action?.exitCode).toBe(0);
+    expect(action?.errored).toBe(false);
+  });
+
+  test("keeps event-only Codex prompts before later tool calls", async () => {
+    const aborted = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-20-00-cx-abort.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-20-00-cx-abort.jsonl"),
+    });
+    expect(aborted.trajectories[0]?.steps.map((step) => step.source)).toEqual(["user", "agent"]);
+    expect(aborted.trajectories[0]?.steps[0]?.text).toBe("Run the long job");
+
+    const child = parseCodexSession({
+      path: join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl"),
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl"),
+    });
+    expect(child.trajectories[0]?.steps[0]?.text).toBe("Find the auth test");
+    expect(child.trajectories[0]?.steps.at(-1)?.text).toContain("Found tests/test_auth.py");
+    expect(child.trajectories[0]?.steps.at(-1)?.text).not.toContain("Find the auth test");
+  });
+
+  test("joins Codex subagents that omit session_id but keep parent_thread_id", async () => {
+    const parent = parseCodexSession({
+      path: "parent.jsonl",
+      text: await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-parent.jsonl"),
+    });
+    const childText = (await readFixture("codex-cli", "rollout-2026-10-30T11-10-00-cx-child.jsonl")).replace(
+      '"session_id":"cx-parent",',
+      "",
+    );
+    const child = parseCodexSession({ path: "child.jsonl", text: childText });
+    const joined = joinCodexSessions([parent, child]);
+    expect(joined).toHaveLength(1);
+    expect(joined[0]?.trajectories).toHaveLength(2);
+    expect(detectSubagentOrphan(joined[0]!)).toEqual([]);
+  });
 });
 
 describe("pi adapter", () => {
@@ -101,14 +320,98 @@ describe("pi adapter", () => {
     const fork = session.trajectories.find((trajectory) => trajectory.parentReason === "fork");
     expect(fork).toBeDefined();
     const active = session.trajectories[0]!;
-    expect(active.steps.some((step) => step.compaction?.summary?.includes("Abandoned path"))).toBe(true);
+    expect(active.steps.some((step) => step.branchSummary?.summary?.includes("Abandoned path"))).toBe(true);
+    expect(active.steps.some((step) => step.compaction)).toBe(false);
     const abandoned = fork!;
     const costed = abandoned.steps.find((step) => step.metrics?.costUsd === 0.0033);
     expect(costed?.metrics?.inputTokens).toBe(130);
     expect(costed?.metrics?.cacheReadTokens).toBe(20);
+    expect(abandoned.parentStepsExcluded).toBe(true);
+    expect(abandoned.trajectoryId).toBe("pi-sess-1#m4");
     const atif = sessionToAtifJsonl(session);
     const validated = validateAtifJsonl(atif, { strict: true });
     expect(validated.issues).toEqual([]);
     expect(validated.ok).toBe(true);
+  });
+
+  test("supports pi v2/v3 trees, nested forks, warnings, and ATIF usage round-trip", async () => {
+    const v2 = parsePiSession({
+      path: join(FIXTURES, "pi", "2026-10-30T12-10-00-000Z_pi-v2.jsonl"),
+      text: await readFixture("pi", "2026-10-30T12-10-00-000Z_pi-v2.jsonl"),
+    });
+    const v2Agent = v2.trajectories[0]!.steps.find((step) => step.source === "agent");
+    expect(v2Agent?.metrics?.costUsd).toBe(0);
+    expect(v2Agent?.metrics?.reasoningTokens).toBe(2);
+    expect(v2.trajectories[0]!.steps.some((step) => (step.metrics?.cacheReadTokens ?? 0) === 12)).toBe(true);
+    const roundTrip = sessionsFromAtifJsonl(sessionToAtifJsonl(v2))[0]!;
+    const restored = roundTrip.trajectories[0]!.steps.find((step) => step.source === "agent");
+    expect(restored?.metrics?.costUsd).toBe(0);
+    expect(restored?.metrics?.reasoningTokens).toBe(2);
+    expect(restored?.metrics?.cacheReadTokens).toBe(12);
+
+    const nested = parsePiSession({
+      path: join(FIXTURES, "pi", "2026-10-30T12-20-00-000Z_pi-nested.jsonl"),
+      text: await readFixture("pi", "2026-10-30T12-20-00-000Z_pi-nested.jsonl"),
+    });
+    expect(nested.trajectories[0]?.status).toBe("cancelled");
+    const nestedFork = nested.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#n5b"));
+    const trunkFork = nested.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#n2"));
+    expect(nestedFork?.parentTrajectoryId).toBe(nested.sessionId);
+    expect(trunkFork?.parentTrajectoryId).toBe(nested.sessionId);
+    const nestedFromA = nested.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#n10"));
+    expect(nestedFromA?.parentTrajectoryId).toBe("pi-nested#n5b");
+    expect(nestedFromA?.parentStepId).toBeGreaterThan(0);
+    const appended = parsePiSession({
+      path: join(FIXTURES, "pi", "2026-10-30T12-20-00-000Z_pi-nested.jsonl"),
+      text:
+        (await readFixture("pi", "2026-10-30T12-20-00-000Z_pi-nested.jsonl")) +
+        '\n{"type":"message","id":"n9","parentId":"n1","timestamp":"2026-10-30T12:20:09.000Z","message":{"role":"user","content":"Brand new branch"}}\n',
+    });
+    expect(appended.trajectories.some((trajectory) => trajectory.trajectoryId === "pi-nested#n5b")).toBe(true);
+    expect(nested.trajectories[0]!.steps.some((step) => step.branchSummary && !step.compaction)).toBe(true);
+
+    const unsupported = parsePiSession({
+      path: join(FIXTURES, "pi", "2026-10-30T12-40-00-000Z_pi-unsupported.jsonl"),
+      text: await readFixture("pi", "2026-10-30T12-40-00-000Z_pi-unsupported.jsonl"),
+    });
+    expect(unsupported.diagnostics?.warnings.some((warning) => warning.includes("unsupported pi session version"))).toBe(
+      true,
+    );
+    expect(unsupported.diagnostics?.warnings.some((warning) => warning.includes("dropped pi entry"))).toBe(true);
+  });
+
+  test("resolves cross-file pi forks when the parent session is available", async () => {
+    const parent = parsePiSession({
+      path: join(FIXTURES, "pi", "2026-10-30T12-30-00-000Z_pi-parent.jsonl"),
+      text: await readFixture("pi", "2026-10-30T12-30-00-000Z_pi-parent.jsonl"),
+    });
+    const child = parsePiSession({
+      path: join(FIXTURES, "pi", "2026-10-30T12-31-00-000Z_pi-forkfile.jsonl"),
+      text: await readFixture("pi", "2026-10-30T12-31-00-000Z_pi-forkfile.jsonl"),
+    });
+    expect(child.trajectories[0]?.status).toBe("failed");
+    linkPiParentSessions([parent, child]);
+    expect(child.trajectories[0]?.parentTrajectoryId).toBe("pi-parent");
+    expect(child.trajectories[0]?.parentReason).toBe("fork");
+  });
+
+  test("maps pi fork points through tool results and resets status after a later success", () => {
+    const text = [
+      '{"type":"session","version":3,"id":"pi-fork-tool","timestamp":"2026-10-30T12:50:00.000Z","cwd":"/tmp/demo-app"}',
+      '{"type":"message","id":"t1","parentId":null,"timestamp":"2026-10-30T12:50:01.000Z","message":{"role":"user","content":"Start"}}',
+      '{"type":"message","id":"t2","parentId":"t1","timestamp":"2026-10-30T12:50:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_t","name":"bash","arguments":{"command":"ls"}}],"model":"claude-sonnet-4-5","stopReason":"toolUse"}}',
+      '{"type":"message","id":"t3","parentId":"t2","timestamp":"2026-10-30T12:50:03.000Z","message":{"role":"toolResult","toolCallId":"call_t","content":[{"type":"text","text":"ok"}],"isError":false}}',
+      '{"type":"message","id":"t4","parentId":"t3","timestamp":"2026-10-30T12:50:04.000Z","message":{"role":"user","content":"Continue A"}}',
+      '{"type":"message","id":"t5","parentId":"t4","timestamp":"2026-10-30T12:50:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"A"}],"stopReason":"stop"}}',
+      '{"type":"message","id":"t6","parentId":"t3","timestamp":"2026-10-30T12:50:06.000Z","message":{"role":"user","content":"Try B"}}',
+      '{"type":"message","id":"t7","parentId":"t6","timestamp":"2026-10-30T12:50:07.000Z","message":{"role":"assistant","content":[{"type":"text","text":"B"}],"stopReason":"aborted"}}',
+      '{"type":"message","id":"t8","parentId":"t7","timestamp":"2026-10-30T12:50:08.000Z","message":{"role":"user","content":"Try again"}}',
+      '{"type":"message","id":"t9","parentId":"t8","timestamp":"2026-10-30T12:50:09.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Recovered"}],"stopReason":"stop"}}',
+    ].join("\n");
+    const session = parsePiSession({ path: "fork-tool.jsonl", text });
+    expect(session.trajectories[0]?.status).toBe("completed");
+    const fork = session.trajectories.find((trajectory) => trajectory.trajectoryId.endsWith("#t5"));
+    const toolStep = session.trajectories[0]!.steps.find((step) => step.actions.some((action) => action.actionId === "call_t"));
+    expect(fork?.parentStepId).toBe(toolStep?.stepId);
   });
 });

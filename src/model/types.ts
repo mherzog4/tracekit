@@ -52,6 +52,9 @@ export interface NormalizedStep {
   actions: NormalizedAction[];
   metrics?: Metrics;
   compaction?: CompactionMark;
+  /** pi `/tree` branch summaries. Distinct from compaction so detectors do not open a compaction window. */
+  branchSummary?: { summary?: string; fromId?: string };
+  model?: string;
   stopReason?: string;
   startTime?: string;
   endTime?: string;
@@ -79,12 +82,20 @@ export interface NormalizedTrajectory {
   endTime?: string;
 }
 
+export interface SessionDiagnostics {
+  tornFinalLine: boolean;
+  skippedBlank: number;
+  skippedMalformed: number;
+  warnings: string[];
+}
+
 export interface NormalizedSession {
   sessionId: string;
   harness: HarnessName;
   cwd?: string;
   sourcePath: string;
   trajectories: NormalizedTrajectory[];
+  diagnostics?: SessionDiagnostics;
 }
 
 export interface Finding {

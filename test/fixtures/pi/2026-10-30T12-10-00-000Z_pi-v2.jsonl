@@ -1,0 +1,5 @@
+{"type":"session","version":2,"id":"pi-v2","timestamp":"2026-10-30T12:10:00.000Z","cwd":"/tmp/demo-app"}
+{"type":"message","id":"v2-1","parentId":null,"timestamp":"2026-10-30T12:10:01.000Z","message":{"role":"hookMessage","content":"legacy hook","timestamp":1761826201000}}
+{"type":"message","id":"v2-2","parentId":"v2-1","timestamp":"2026-10-30T12:10:02.000Z","message":{"role":"user","content":"Ping","timestamp":1761826202000}}
+{"type":"message","id":"v2-3","parentId":"v2-2","timestamp":"2026-10-30T12:10:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Pong"}],"model":"claude-sonnet-4-5","usage":{"input":10,"output":4,"cacheRead":0,"cacheWrite":0,"reasoning":2,"cost":{"total":0}},"stopReason":"stop","timestamp":1761826203000}}
+{"type":"usage","id":"v2-4","parentId":"v2-3","timestamp":"2026-10-30T12:10:04.000Z","kind":"cache_warm","usage":{"input":0,"output":0,"cacheRead":12,"cacheWrite":0,"reasoning":0,"cost":{"total":0}}}

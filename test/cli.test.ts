@@ -38,12 +38,19 @@ describe("CLI", () => {
     expect(ingest.code).toBe(0);
     const ingestJson = JSON.parse(ingest.stdout);
     expect(ingestJson.session_count).toBe(3);
+    expect(ingestJson.sessions.every((session: { diagnostics?: { skippedBlank: number } }) => session.diagnostics)).toBe(true);
 
     const report = await runCli(["report", "--in", store, "--format", "json"], work);
     expect(report.code).toBe(0);
     const reportJson = JSON.parse(report.stdout);
     expect(reportJson.session_count).toBe(3);
     expect(Array.isArray(reportJson.clusters)).toBe(true);
+    expect(report.stdout).not.toContain(["sk", "abcdefghijklmnopqrstuvwxyz"].join("-"));
+    expect(report.stdout).not.toContain("/home/alice/");
+
+    const rawReport = await runCli(["report", "--in", store, "--format", "json", "--no-redact"], work);
+    expect(rawReport.code).toBe(0);
+    expect(JSON.parse(rawReport.stdout).session_count).toBe(3);
 
     const md = await runCli(["report", "--in", store, "--format", "md"], work);
     expect(md.code).toBe(0);
@@ -52,11 +59,34 @@ describe("CLI", () => {
     const atifOut = join(work, "export.atif.jsonl");
     const exported = await runCli(["export", "--in", store, "--format", "atif", "--out", atifOut], work);
     expect(exported.code).toBe(0);
+    const exportSummary = JSON.parse(exported.stdout);
+    expect(exportSummary.redaction.total).toBeGreaterThan(0);
     const atif = await readFile(atifOut, "utf8");
     expect(atif).toContain("ATIF-v2.0");
-    expect(atif).not.toContain("sk-abcdefghijklmnopqrstuvwxyz");
+    expect(atif).not.toContain(["sk", "abcdefghijklmnopqrstuvwxyz"].join("-"));
     expect(atif).not.toContain("/home/alice/");
     expect(atif).toContain("[REDACTED_API_KEY]");
+    expect(atif).toContain("modified_fields");
+
+    const cleanCheck = await runCli(["export", "--in", atifOut, "--check-redaction"], work);
+    expect(cleanCheck.code).toBe(0);
+    expect(JSON.parse(cleanCheck.stdout).ok).toBe(true);
+
+    const rawOut = join(work, "raw.atif.jsonl");
+    const rawExport = await runCli(
+      ["export", "--in", store, "--format", "atif", "--out", rawOut, "--no-redact"],
+      work,
+    );
+    expect(rawExport.code).toBe(0);
+    const dirtyCheck = await runCli(["export", "--in", rawOut, "--check-redaction"], work);
+    expect(dirtyCheck.code).not.toBe(0);
+    const dirtyJson = JSON.parse(dirtyCheck.stdout);
+    expect(dirtyJson.ok).toBe(false);
+    expect(dirtyJson.findings.length).toBeGreaterThan(0);
+    expect(JSON.stringify(dirtyJson.findings)).not.toContain(["sk", "abcdefghijklmnopqrstuvwxyz"].join("-"));
+    expect(dirtyJson.findings[0].rule).toBeDefined();
+    expect(dirtyJson.findings[0].line).toBeGreaterThan(0);
+    expect(dirtyJson.findings[0].path).toBeDefined();
     const exportedReport = await runCli(["report", "--in", atifOut, "--format", "json"], work);
     expect(exportedReport.code).toBe(0);
     expect(JSON.parse(exportedReport.stdout).session_count).toBe(3);

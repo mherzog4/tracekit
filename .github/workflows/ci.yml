@@ -27,6 +27,10 @@ jobs:
         run: bun test
       - name: Official ATIF JSON Schema
         run: bun test test/atif-schema.test.ts
+      - name: Detector purity
+        run: bun run check:detectors
+      - name: Detector precision/recall benchmark
+        run: bun run benchmark:detectors
       - name: Build Node CLI bundle
         run: bun run build:node
       - name: Build Node library bundle

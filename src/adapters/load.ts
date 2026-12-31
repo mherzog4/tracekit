@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import type { NormalizedSession } from "../model/types";
 import { parseClaudeCodeSession } from "./claude-code";
-import { parseCodexSession } from "./codex-cli";
+import { joinCodexSessions, parseCodexSession } from "./codex-cli";
 import { discoverSessions, readSessionText, type DiscoverOptions } from "./discover";
-import { parsePiSession } from "./pi";
+import { linkPiParentSessions, parsePiSession } from "./pi";
 
 export async function loadDiscoveredSessions(
   options: DiscoverOptions = {},
@@ -13,7 +13,7 @@ export async function loadDiscoveredSessions(
   for (const item of discovered) {
     sessions.push(await loadOne(item.harness, item.path, item.relatedPaths));
   }
-  return sessions;
+  return linkPiParentSessions(joinCodexSessions(sessions));
 }
 
 export async function loadOne(
