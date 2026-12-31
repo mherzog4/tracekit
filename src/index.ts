@@ -1,6 +1,8 @@
 export { parseClaudeCodeSession } from "./adapters/claude-code";
 export { parseCodexSession } from "./adapters/codex-cli";
 export { parsePiSession } from "./adapters/pi";
+export { parseCursorSession } from "./adapters/cursor";
+export { parseDevinSession } from "./adapters/devin";
 export { loadOpencodeSession, parseOpencodeLoaded } from "./adapters/opencode";
 export { HARNESS_NAMES } from "./adapters/registry";
 export { discoverSessions } from "./adapters/discover";

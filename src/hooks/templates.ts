@@ -179,6 +179,8 @@ case "$agent" in
   codex|codex-cli) set -- "$@" --harness codex-cli ;;
   pi) set -- "$@" --harness pi ;;
   opencode) set -- "$@" --harness opencode ;;
+  cursor|composer) set -- "$@" --harness cursor ;;
+  devin) set -- "$@" --harness devin ;;
 esac
 ${command} "$@" >/dev/null || true
 exit 0

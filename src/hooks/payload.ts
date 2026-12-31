@@ -129,6 +129,14 @@ function inferHarness(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): Har
     ) {
       return "opencode";
     }
+    if (
+      normalized.includes("/.cursor/") ||
+      normalized.includes("/cursor/") ||
+      normalized.includes("/agent-transcripts/")
+    ) {
+      return "cursor";
+    }
+    if (normalized.includes("/devin/") || /\/transcripts\/[^/]+\.json$/.test(normalized)) return "devin";
   }
   if (event === "stop" && !firstString(raw["turn_id"])) return "claude-code";
   return undefined;

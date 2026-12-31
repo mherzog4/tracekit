@@ -8,6 +8,8 @@ const CLAUDE = join(FIXTURES, "claude-code", "sess-cc-1.jsonl");
 const CODEX = join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-00-00-cx-1.jsonl");
 const PI = join(FIXTURES, "pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl");
 const OPENCODE = join(FIXTURES, "opencode", "json", "storage", "session", "proj_demo", "ses_oc_json.json");
+const CURSOR = join(FIXTURES, "cursor", "sess-cursor-1.jsonl");
+const DEVIN = join(FIXTURES, "devin", "sess-devin-1.json");
 const SECRET = ["sk", "abcdefghijklmnopqrstuvwxyz"].join("-");
 
 async function runCli(
@@ -336,6 +338,23 @@ describe("post-run hooks", () => {
     expect(summary.ok).toBe(true);
     expect(summary.harness).toBe("opencode");
     expect(summary.updated).toBe(true);
+  });
+
+  test("analyzes Cursor and Devin sessions through the shared harness registry", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-hook-cursor-devin-"));
+    const cursor = await runCli(
+      ["hook", "run", "--path", CURSOR, "--harness", "cursor", "--out", join(work, "cursor"), "--timeout-ms", "15000"],
+      work,
+    );
+    expect(cursor.code).toBe(0);
+    expect(JSON.parse(cursor.stdout).harness).toBe("cursor");
+
+    const devin = await runCli(
+      ["hook", "run", "--path", DEVIN, "--harness", "devin", "--out", join(work, "devin"), "--timeout-ms", "15000"],
+      work,
+    );
+    expect(devin.code).toBe(0);
+    expect(JSON.parse(devin.stdout).harness).toBe("devin");
   });
 
   test("hook modules do not open network clients", async () => {

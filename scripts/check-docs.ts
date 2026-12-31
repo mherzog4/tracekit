@@ -21,6 +21,7 @@ const REQUIRED_FILES = [
   "SECURITY.md",
   "PRIVACY.md",
   "docs/harbor-atif-v2-ecosystem-listing.md",
+  "docs/adapters/cursor-and-devin.md",
   "docs/hooks.md",
   ".github/PULL_REQUEST_TEMPLATE.md",
   ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -63,6 +64,7 @@ export async function checkDocs(root = ROOT): Promise<DocsCheckResult> {
   const contributing = readFileSync(join(root, "CONTRIBUTING.md"), "utf8");
   const security = readFileSync(join(root, "SECURITY.md"), "utf8");
   const harbor = readFileSync(join(root, "docs/harbor-atif-v2-ecosystem-listing.md"), "utf8");
+  const adapters = readFileSync(join(root, "docs/adapters/cursor-and-devin.md"), "utf8");
   const hooks = readFileSync(join(root, "docs/hooks.md"), "utf8");
   const prTemplate = readFileSync(join(root, ".github/PULL_REQUEST_TEMPLATE.md"), "utf8");
 
@@ -70,6 +72,7 @@ export async function checkDocs(root = ROOT): Promise<DocsCheckResult> {
   checkContributing(contributing, issues);
   checkSecurity(security, issues);
   checkHarbor(harbor, issues);
+  checkAdapterDocs(adapters, issues);
   checkHooks(hooks, issues);
   checkTemplates(root, prTemplate, issues);
   await checkDemoOutput(root, readme, issues);
@@ -87,6 +90,8 @@ function checkReadme(readme: string, issues: DocsIssue[]): void {
     "session viewers",
     "Demo",
     "CLI reference",
+    "docs/adapters/cursor-and-devin.md",
+    "--harness cursor",
     "tracekit hook",
     "docs/hooks.md",
   ];
@@ -157,6 +162,25 @@ function checkSecurity(security: string, issues: DocsIssue[]): void {
   for (const snippet of ["privately", "redaction leak", "security/advisories/new", "GitHub issue"]) {
     if (!security.toLowerCase().includes(snippet.toLowerCase())) {
       issues.push({ file: "SECURITY.md", message: `missing required text: ${snippet}` });
+    }
+  }
+}
+
+function checkAdapterDocs(adapters: string, issues: DocsIssue[]): void {
+  for (const snippet of [
+    "ingest --path",
+    "--harness cursor",
+    "--harness devin",
+    "agent-transcripts",
+    "devin --export",
+    "does not open those databases",
+    "cloud",
+  ]) {
+    if (!adapters.toLowerCase().includes(snippet.toLowerCase())) {
+      issues.push({
+        file: "docs/adapters/cursor-and-devin.md",
+        message: `missing required text: ${snippet}`,
+      });
     }
   }
 }

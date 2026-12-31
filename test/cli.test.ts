@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { discoverSessionsDetailed } from "../src/adapters/discover";
 import { FIXTURES } from "./helpers";
 import { writeOpencodeV2Db } from "./opencode-db";
 
@@ -123,6 +124,108 @@ describe("CLI", () => {
     );
     expect(eventsReport.code).toBe(0);
     expect(JSON.parse(eventsReport.stdout).session_count).toBe(1);
+  }, 20000);
+
+  test("ingests Cursor and Devin exports, then reports and validates ATIF", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-cursor-devin-"));
+    const store = join(work, "store");
+    const ingest = await runCli(
+      [
+        "ingest",
+        "--path",
+        join(FIXTURES, "cursor", "sess-cursor-1.jsonl"),
+        "--path",
+        join(FIXTURES, "cursor", "composer-export.json"),
+        "--path",
+        join(FIXTURES, "devin", "sess-devin-1.json"),
+        "--out",
+        store,
+      ],
+      work,
+    );
+    expect(ingest.code).toBe(0);
+    expect(JSON.parse(ingest.stdout).session_count).toBe(3);
+
+    const cursorOnly = await runCli(
+      ["ingest", "--path", join(FIXTURES, "cursor"), "--harness", "cursor", "--out", join(work, "cursor-store")],
+      work,
+    );
+    expect(cursorOnly.code).toBe(0);
+    expect(JSON.parse(cursorOnly.stdout).session_count).toBe(3);
+
+    const devinOnly = await runCli(
+      [
+        "ingest",
+        "--path",
+        join(FIXTURES, "devin", "sess-devin-chat.jsonl"),
+        "--harness",
+        "devin",
+        "--out",
+        join(work, "devin-store"),
+      ],
+      work,
+    );
+    expect(devinOnly.code).toBe(0);
+    expect(JSON.parse(devinOnly.stdout).session_count).toBe(1);
+
+    const report = await runCli(["report", "--in", store, "--format", "json"], work);
+    expect(report.code).toBe(0);
+    const reportJson = JSON.parse(report.stdout);
+    expect(reportJson.session_count).toBe(3);
+    expect(reportJson.findings.some((finding: { detector: string }) => finding.detector === "hallucinated_path_or_tool")).toBe(
+      true,
+    );
+
+    const atifOut = join(work, "cursor-devin.atif.jsonl");
+    const exported = await runCli(["export", "--in", store, "--format", "atif", "--out", atifOut], work);
+    expect(exported.code).toBe(0);
+    const atif = await readFile(atifOut, "utf8");
+    expect(atif).toContain("ATIF-v2.0");
+    expect(atif).toContain('"harness":"cursor"');
+    expect(atif).toContain('"harness":"devin"');
+
+    const validate = await runCli(["validate", atifOut, "--json"], work);
+    expect(validate.code).toBe(0);
+    expect(JSON.parse(validate.stdout).ok).toBe(true);
+
+    const exportsDir = join(work, "exports");
+    await mkdir(exportsDir, { recursive: true });
+    const copied = join(exportsDir, "chat.jsonl");
+    await writeFile(copied, await readFile(join(FIXTURES, "devin", "sess-devin-chat.jsonl"), "utf8"));
+    const copiedIngest = await runCli(
+      ["ingest", "--path", copied, "--harness", "devin", "--out", join(work, "copied-devin")],
+      work,
+    );
+    expect(copiedIngest.code).toBe(0);
+    expect(JSON.parse(copiedIngest.stdout).session_count).toBe(1);
+
+    const otherDir = join(work, "other");
+    await mkdir(otherDir, { recursive: true });
+    const otherChat = join(otherDir, "chat.jsonl");
+    await writeFile(otherChat, '{"role":"user","content":"Second dump"}\n{"role":"assistant","content":"Noted."}\n');
+    const mergeStore = join(work, "merge-store");
+    expect((await runCli(["ingest", "--path", copied, "--harness", "devin", "--out", mergeStore], work)).code).toBe(0);
+    expect((await runCli(["ingest", "--path", otherChat, "--harness", "devin", "--out", mergeStore], work)).code).toBe(0);
+    const merged = await runCli(["report", "--in", mergeStore, "--format", "json"], work);
+    expect(JSON.parse(merged.stdout).session_count).toBe(2);
+
+    const transcripts = join(work, "agent-transcripts", "sess-rel");
+    await mkdir(transcripts, { recursive: true });
+    await writeFile(join(transcripts, "sess-rel.jsonl"), await readFile(join(FIXTURES, "cursor", "sess-cursor-1.jsonl"), "utf8"));
+    const previousCwd = process.cwd();
+    process.chdir(work);
+    try {
+      const relative = await discoverSessionsDetailed({ paths: ["agent-transcripts"], harnesses: ["cursor"] });
+      expect(relative.sessions).toHaveLength(1);
+    } finally {
+      process.chdir(previousCwd);
+    }
+
+    const filteredRoot = await runCli(
+      ["ingest", "--path", join(work, "agent-transcripts"), "--harness", "pi", "--out", join(work, "pi-store")],
+      work,
+    );
+    expect(filteredRoot.code).not.toBe(0);
   }, 20000);
 
   test("ingests opencode JSON and SQLite fixtures, including --harness and zero-config discovery", async () => {

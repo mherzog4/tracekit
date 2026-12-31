@@ -25,7 +25,7 @@ tracekit hook uninstall --target all
 | Flag | Meaning |
 | --- | --- |
 | `--path` | Session JSONL file. Overrides a path from the hook payload |
-| `--harness` | `claude-code`, `codex-cli`, `pi`, or `opencode` |
+| `--harness` | `claude-code`, `codex-cli`, `pi`, `opencode`, `cursor`, or `devin` |
 | `--session-id` | Resolve a local session when the payload has an id but no path |
 | `--out` | Store directory. Default `.tracekit` |
 | `--timeout-ms` | Time budget. Default `10000`. `0` fails open immediately |
