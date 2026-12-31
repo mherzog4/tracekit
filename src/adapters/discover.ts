@@ -1,14 +1,25 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { missingPathError } from "../cli/errors";
+import { readFirstNonEmptyLine, readSessionTextStreamed } from "../io/lines";
 import type { HarnessName } from "../model/types";
-import { decompressZstd } from "./zstd";
 
 export interface DiscoveredSession {
   harness: HarnessName;
   path: string;
   relatedPaths: string[];
+}
+
+export interface DiscoverSkip {
+  path: string;
+  code: "corrupt" | "unrecognized";
+  message: string;
+}
+
+export interface DiscoverResult {
+  sessions: DiscoveredSession[];
+  skipped: DiscoverSkip[];
 }
 
 export interface DiscoverOptions {
@@ -21,12 +32,19 @@ export interface DiscoverOptions {
 }
 
 export async function discoverSessions(options: DiscoverOptions = {}): Promise<DiscoveredSession[]> {
+  return (await discoverSessionsDetailed(options)).sessions;
+}
+
+export async function discoverSessionsDetailed(options: DiscoverOptions = {}): Promise<DiscoverResult> {
+  const skipped: DiscoverSkip[] = [];
   if (options.paths && options.paths.length > 0) {
     const found: DiscoveredSession[] = [];
     for (const path of options.paths) {
-      found.push(...(await discoverFromExplicitPath(path, options)));
+      const info = await stat(path).catch(() => undefined);
+      if (!info) throw missingPathError(path);
+      found.push(...(await discoverFromExplicitPath(path, options, skipped)));
     }
-    return dedupe(found);
+    return { sessions: dedupe(found), skipped };
   }
 
   const home = options.home ?? homedir();
@@ -45,18 +63,11 @@ export async function discoverSessions(options: DiscoverOptions = {}): Promise<D
   if (harnesses.includes("pi")) {
     found.push(...(await discoverPi(options.piRoot ?? join(home, ".pi", "agent"))));
   }
-  return dedupe(found);
+  return { sessions: dedupe(found), skipped };
 }
 
 export async function readSessionText(path: string): Promise<string> {
-  const buf = await readFile(path);
-  if (path.endsWith(".zst")) {
-    return decompressZstd(buf).toString("utf8");
-  }
-  if (path.endsWith(".gz")) {
-    return gunzipSync(buf).toString("utf8");
-  }
-  return buf.toString("utf8");
+  return readSessionTextStreamed(path);
 }
 
 export function isClaudeSubagentPath(path: string): boolean {
@@ -66,12 +77,22 @@ export function isClaudeSubagentPath(path: string): boolean {
 async function discoverFromExplicitPath(
   path: string,
   options: DiscoverOptions,
+  skipped: DiscoverSkip[],
 ): Promise<DiscoveredSession[]> {
   const info = await stat(path).catch(() => undefined);
   if (!info) return [];
   if (info.isFile()) {
-    const harness = inferHarness(path, options.harnesses) ?? (await sniffHarness(path));
-    if (!harness) return [];
+    const sniffed = await sniffHarnessDetailed(path);
+    const harness = sniffed.harness ?? inferHarness(path, options.harnesses);
+    if (!harness) {
+      skipped.push({
+        path,
+        code: sniffed.corrupt ? "corrupt" : "unrecognized",
+        message: sniffed.corrupt ? `corrupt session file: ${path}` : `unrecognized session file: ${path}`,
+      });
+      return [];
+    }
+    if (options.harnesses && !options.harnesses.includes(harness)) return [];
     const related = harness === "claude-code" ? await claudeRelated(path) : [];
     return [{ harness, path, relatedPaths: related }];
   }
@@ -89,8 +110,16 @@ async function discoverFromExplicitPath(
   for (const file of files) {
     if (!/\.jsonl(?:\.zst)?$/.test(file)) continue;
     if (isClaudeSubagentPath(file)) continue;
-    const harness = inferHarness(file, options.harnesses) ?? (await sniffHarness(file));
-    if (!harness) continue;
+    const sniffed = await sniffHarnessDetailed(file);
+    const harness = sniffed.harness ?? inferHarness(file, options.harnesses);
+    if (!harness) {
+      skipped.push({
+        path: file,
+        code: sniffed.corrupt ? "corrupt" : "unrecognized",
+        message: sniffed.corrupt ? `corrupt session file: ${file}` : `unrecognized session file: ${file}`,
+      });
+      continue;
+    }
     if (options.harnesses && !options.harnesses.includes(harness)) continue;
     const related = harness === "claude-code" ? await claudeRelated(file) : [];
     found.push({ harness, path: file, relatedPaths: related });
@@ -168,28 +197,31 @@ async function discoverPi(root: string): Promise<DiscoveredSession[]> {
 function inferHarness(path: string, allowed?: HarnessName[]): HarnessName | undefined {
   const normalized = path.replace(/\\/g, "/");
   const candidates: HarnessName[] = [];
-  if (normalized.includes("/.claude/") || normalized.includes("claude")) candidates.push("claude-code");
+  if (normalized.includes("/.claude/") || /\/claude-code\//.test(normalized)) candidates.push("claude-code");
   if (normalized.includes("/.codex/") || /rollout-.*\.jsonl/.test(normalized)) candidates.push("codex-cli");
-  if (normalized.includes("/.pi/") || normalized.includes("/sessions/--") || /\/pi\//.test(normalized)) {
+  if (normalized.includes("/.pi/") || normalized.includes("/sessions/--")) {
     candidates.push("pi");
   }
   const filtered = allowed ? candidates.filter((item) => allowed.includes(item)) : candidates;
-  return filtered[0] ?? allowed?.[0];
+  return filtered[0];
 }
 
-async function sniffHarness(path: string): Promise<HarnessName | undefined> {
+async function sniffHarnessDetailed(
+  path: string,
+): Promise<{ harness?: HarnessName; corrupt: boolean }> {
   try {
-    const text = await readSessionText(path);
-    const first = text.split(/\r?\n/).find((line) => line.trim().length > 0);
-    if (!first) return undefined;
+    const first = await readFirstNonEmptyLine(path);
+    if (!first) return { corrupt: false };
     const record = JSON.parse(first) as Record<string, unknown>;
-    if (record["type"] === "session_meta") return "codex-cli";
-    if (record["type"] === "session" && record["version"] !== undefined) return "pi";
-    if (record["sessionId"] !== undefined || record["parentUuid"] !== undefined) return "claude-code";
+    if (record["type"] === "session_meta") return { harness: "codex-cli", corrupt: false };
+    if (record["type"] === "session" && record["version"] !== undefined) return { harness: "pi", corrupt: false };
+    if (record["sessionId"] !== undefined || record["parentUuid"] !== undefined) {
+      return { harness: "claude-code", corrupt: false };
+    }
+    return { corrupt: false };
   } catch {
-    return undefined;
+    return { corrupt: true };
   }
-  return undefined;
 }
 
 async function walk(dir: string): Promise<string[]> {

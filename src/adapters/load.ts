@@ -1,19 +1,79 @@
 import { readFile } from "node:fs/promises";
+import { Chunk, Effect, Stream } from "effect";
 import type { NormalizedSession } from "../model/types";
 import { parseClaudeCodeSession } from "./claude-code";
 import { joinCodexSessions, parseCodexSession } from "./codex-cli";
-import { discoverSessions, readSessionText, type DiscoverOptions } from "./discover";
+import { discoverSessions, readSessionText, type DiscoverOptions, type DiscoveredSession } from "./discover";
 import { linkPiParentSessions, parsePiSession } from "./pi";
 
+export interface LoadFailure {
+  path: string;
+  harness: NormalizedSession["harness"];
+  code: "unreadable" | "corrupt" | "parse_failed";
+  message: string;
+}
+
+export interface LoadResult {
+  sessions: NormalizedSession[];
+  failures: LoadFailure[];
+}
+
 export async function loadDiscoveredSessions(
-  options: DiscoverOptions = {},
+  options: DiscoverOptions & { concurrency?: number } = {},
 ): Promise<NormalizedSession[]> {
-  const discovered = await discoverSessions(options);
-  const sessions: NormalizedSession[] = [];
-  for (const item of discovered) {
-    sessions.push(await loadOne(item.harness, item.path, item.relatedPaths));
+  const result = await loadDiscoveredSessionsDetailed(options);
+  if (result.failures.length > 0 && result.sessions.length === 0) {
+    throw new Error(result.failures[0]?.message ?? "failed to load sessions");
   }
-  return linkPiParentSessions(joinCodexSessions(sessions));
+  return result.sessions;
+}
+
+export async function loadDiscoveredSessionsDetailed(
+  options: DiscoverOptions & { concurrency?: number } = {},
+): Promise<LoadResult> {
+  const discovered = await discoverSessions(options);
+  return loadDiscoveredStream(discovered, options.concurrency ?? 4);
+}
+
+export async function loadDiscoveredStream(
+  discovered: DiscoveredSession[],
+  concurrency = 4,
+): Promise<LoadResult> {
+  const sessions: NormalizedSession[] = [];
+  const failures: LoadFailure[] = [];
+  const stream = Stream.fromIterable(discovered).pipe(
+    Stream.mapEffect(
+      (item) =>
+        Effect.promise(async () => {
+          try {
+            const session = await loadOne(item.harness, item.path, item.relatedPaths);
+            return { ok: true as const, session };
+          } catch (error) {
+            return { ok: false as const, failure: classifyLoadFailure(item, error) };
+          }
+        }),
+      { concurrency: Math.max(1, concurrency) },
+    ),
+  );
+  const loaded = Chunk.toReadonlyArray(await Effect.runPromise(Stream.runCollect(stream)));
+  for (const item of loaded) {
+    if (item.ok) sessions.push(item.session);
+    else failures.push(item.failure);
+  }
+  return {
+    sessions: linkPiParentSessions(joinCodexSessions(sessions)),
+    failures,
+  };
+}
+
+function classifyLoadFailure(item: DiscoveredSession, error: unknown): LoadFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = /ENOENT|EACCES|unreadable/i.test(message)
+    ? "unreadable"
+    : /JSON|corrupt|parse/i.test(message)
+      ? "corrupt"
+      : "parse_failed";
+  return { path: item.path, harness: item.harness, code, message };
 }
 
 export async function loadOne(
