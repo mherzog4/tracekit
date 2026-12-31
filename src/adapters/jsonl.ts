@@ -2,6 +2,8 @@ export interface JsonlParseResult {
   records: unknown[];
   tornFinalLine: boolean;
   skipped: number;
+  skippedBlank: number;
+  skippedMalformed: number;
 }
 
 export function parseJsonl(
@@ -13,12 +15,13 @@ export function parseJsonl(
   const lines = rawLines[rawLines.length - 1] === "" ? rawLines.slice(0, -1) : rawLines;
   const records: unknown[] = [];
   let tornFinalLine = false;
-  let skipped = 0;
+  let skippedBlank = 0;
+  let skippedMalformed = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
     if (line.trim() === "") {
-      skipped += 1;
+      skippedBlank += 1;
       continue;
     }
     try {
@@ -29,11 +32,17 @@ export function parseJsonl(
         tornFinalLine = true;
         continue;
       }
-      skipped += 1;
+      skippedMalformed += 1;
     }
   }
 
-  return { records, tornFinalLine, skipped };
+  return {
+    records,
+    tornFinalLine,
+    skipped: skippedBlank + skippedMalformed,
+    skippedBlank,
+    skippedMalformed,
+  };
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {

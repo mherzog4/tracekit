@@ -9,6 +9,7 @@ import type {
   NormalizedStep,
   NormalizedTrajectory,
 } from "../model/types";
+
 import { fillAction } from "../adapters/canonical-fill";
 
 export function sessionsFromAtifJsonl(text: string, sourcePath = "memory"): NormalizedSession[] {
@@ -161,6 +162,23 @@ function stepFromAtif(
     eventIds: record.step.event_ids ? [...record.step.event_ids] : undefined,
     originalTrajectoryId: record.step.original_trajectory_id,
     originalTrajectoryReason: record.step.original_trajectory_reason,
+    model:
+      typeof (record.step.model as Record<string, unknown> | undefined)?.["name"] === "string"
+        ? String((record.step.model as Record<string, unknown>)["name"])
+        : undefined,
+    branchSummary: branchSummaryFromAtif(record.step.extensions as Record<string, unknown> | undefined),
+  };
+}
+
+function branchSummaryFromAtif(
+  extensions: Record<string, unknown> | undefined,
+): NormalizedStep["branchSummary"] {
+  const pi = extensions?.["io.tracekit.pi"] as Record<string, unknown> | undefined;
+  const summary = pi?.["branch_summary"] as Record<string, unknown> | undefined;
+  if (!summary) return undefined;
+  return {
+    summary: typeof summary["summary"] === "string" ? summary["summary"] : undefined,
+    fromId: typeof summary["fromId"] === "string" ? summary["fromId"] : undefined,
   };
 }
 

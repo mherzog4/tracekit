@@ -1,0 +1,10 @@
+{"type":"session","version":3,"id":"pi-nested","timestamp":"2026-10-30T12:20:00.000Z","cwd":"/tmp/demo-app"}
+{"type":"message","id":"n1","parentId":null,"timestamp":"2026-10-30T12:20:01.000Z","message":{"role":"user","content":"Start"}}
+{"type":"message","id":"n2","parentId":"n1","timestamp":"2026-10-30T12:20:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Trunk reply"}],"model":"claude-sonnet-4-5","usage":{"input":20,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.001}},"stopReason":"stop"}}
+{"type":"branch_summary","id":"n3","parentId":"n1","timestamp":"2026-10-30T12:20:03.000Z","fromId":"n2","summary":"Left the trunk after Start."}
+{"type":"message","id":"n4","parentId":"n3","timestamp":"2026-10-30T12:20:04.000Z","message":{"role":"user","content":"Branch A"}}
+{"type":"message","id":"n5","parentId":"n4","timestamp":"2026-10-30T12:20:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"A reply"}],"model":"claude-sonnet-4-5","usage":{"input":8,"output":3,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.0004}},"stopReason":"stop"}}
+{"type":"message","id":"n5b","parentId":"n5","timestamp":"2026-10-30T12:20:05.500Z","message":{"role":"user","content":"Continue A"}}
+{"type":"message","id":"n6","parentId":"n4","timestamp":"2026-10-30T12:20:06.000Z","message":{"role":"user","content":"Nested from A"}}
+{"type":"message","id":"n7","parentId":"n6","timestamp":"2026-10-30T12:20:07.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Nested reply"}],"model":"claude-sonnet-4-5","usage":{"input":9,"output":3,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.0005}},"stopReason":"aborted"}}
+{"type":"message","id":"n10","parentId":"n5","timestamp":"2026-10-30T12:20:06.500Z","message":{"role":"user","content":"Follow up on A"}}

@@ -1,0 +1,4 @@
+{"parentUuid":null,"uuid":"t-1","type":"user","timestamp":"2026-10-30T11:10:00Z","sessionId":"sess-cc-torn","cwd":"/tmp/demo-app","message":{"role":"user","content":"Hello"}}
+{"parentUuid":"t-1","uuid":"t-2","type":"assistant","timestamp":"2026-10-30T11:10:01Z","sessionId":"sess-cc-torn","message":{"id":"msg_t","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}
+
+{"not valid json

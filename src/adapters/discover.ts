@@ -1,8 +1,9 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync, zstdDecompressSync } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 import type { HarnessName } from "../model/types";
+import { decompressZstd } from "./zstd";
 
 export interface DiscoveredSession {
   harness: HarnessName;
@@ -50,12 +51,16 @@ export async function discoverSessions(options: DiscoverOptions = {}): Promise<D
 export async function readSessionText(path: string): Promise<string> {
   const buf = await readFile(path);
   if (path.endsWith(".zst")) {
-    return Buffer.from(zstdDecompressSync(buf)).toString("utf8");
+    return decompressZstd(buf).toString("utf8");
   }
   if (path.endsWith(".gz")) {
     return gunzipSync(buf).toString("utf8");
   }
   return buf.toString("utf8");
+}
+
+export function isClaudeSubagentPath(path: string): boolean {
+  return /(?:^|[\\/])subagents(?:[\\/]|$)/i.test(path);
 }
 
 async function discoverFromExplicitPath(
@@ -83,7 +88,7 @@ async function discoverFromExplicitPath(
   const found: DiscoveredSession[] = [];
   for (const file of files) {
     if (!/\.jsonl(?:\.zst)?$/.test(file)) continue;
-    if (file.includes("/subagents/")) continue;
+    if (isClaudeSubagentPath(file)) continue;
     const harness = inferHarness(file, options.harnesses) ?? (await sniffHarness(file));
     if (!harness) continue;
     if (options.harnesses && !options.harnesses.includes(harness)) continue;
@@ -103,7 +108,9 @@ async function isCodexRoot(path: string): Promise<boolean> {
 }
 
 async function isPiRoot(path: string): Promise<boolean> {
-  if (path.endsWith("/.pi/agent") || path.endsWith("/.pi")) return true;
+  if (path.endsWith("/.pi/agent") || path.endsWith("/.pi") || path.endsWith("\\.pi\\agent") || path.endsWith("\\.pi")) {
+    return true;
+  }
   const sessions = join(path, "sessions");
   if (!(await exists(sessions))) return false;
   const entries = await readdir(sessions).catch(() => []);
@@ -117,7 +124,7 @@ async function discoverClaude(root: string): Promise<DiscoveredSession[]> {
   const found: DiscoveredSession[] = [];
   for (const file of files) {
     if (!file.endsWith(".jsonl")) continue;
-    if (file.includes("/subagents/")) continue;
+    if (isClaudeSubagentPath(file)) continue;
     found.push({
       harness: "claude-code",
       path: file,
@@ -159,10 +166,11 @@ async function discoverPi(root: string): Promise<DiscoveredSession[]> {
 }
 
 function inferHarness(path: string, allowed?: HarnessName[]): HarnessName | undefined {
+  const normalized = path.replace(/\\/g, "/");
   const candidates: HarnessName[] = [];
-  if (path.includes("/.claude/") || path.includes("claude")) candidates.push("claude-code");
-  if (path.includes("/.codex/") || /rollout-.*\.jsonl/.test(path)) candidates.push("codex-cli");
-  if (path.includes("/.pi/") || path.includes("/sessions/--") || /\/pi\//.test(path)) {
+  if (normalized.includes("/.claude/") || normalized.includes("claude")) candidates.push("claude-code");
+  if (normalized.includes("/.codex/") || /rollout-.*\.jsonl/.test(normalized)) candidates.push("codex-cli");
+  if (normalized.includes("/.pi/") || normalized.includes("/sessions/--") || /\/pi\//.test(normalized)) {
     candidates.push("pi");
   }
   const filtered = allowed ? candidates.filter((item) => allowed.includes(item)) : candidates;

@@ -62,7 +62,18 @@ export const ingestCommand = Command.make(
             command: "ingest",
             out,
             session_count: sessions.length,
-            sessions: index.sessions,
+            sessions: index.sessions.map((entry) => {
+              const session = sessions.find((item) => item.sessionId === entry.session_id);
+              return {
+                ...entry,
+                diagnostics: session?.diagnostics ?? {
+                  tornFinalLine: false,
+                  skippedBlank: 0,
+                  skippedMalformed: 0,
+                  warnings: [],
+                },
+              };
+            }),
           },
           null,
           2,
