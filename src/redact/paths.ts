@@ -6,9 +6,8 @@ export interface PathRedaction {
 }
 
 export function anonymizeHomePaths(input: string): PathRedaction {
-  const decoded = decodePathEncodings(input);
-  let text = decoded;
-  let count = 0;
+  let text = anonymizeEncodedHomePaths(input);
+  let count = text === input ? 0 : 1;
 
   const apply = (pattern: RegExp, replace: (match: string, ...groups: string[]) => string): void => {
     text = text.replace(pattern, (match, ...args) => {
@@ -115,8 +114,12 @@ function readUsername(
     return { value: REDACTED_USER, end: start + token.length };
   }
 
-  const nextSep = input.indexOf(separator, start);
-  const altSep = separator === "\\" ? input.indexOf("/", start) : input.indexOf("\\", start);
+  const lineEnd = nextLineBreak(input, start);
+  const nextSep = indexOfBefore(input, separator, start, lineEnd);
+  const altSep =
+    separator === "\\"
+      ? indexOfBefore(input, "/", start, lineEnd)
+      : indexOfBefore(input, "\\", start, lineEnd);
   const sepIndex = minPositive(nextSep, altSep);
   if (sepIndex !== -1) {
     const value = input.slice(start, sepIndex);
@@ -125,9 +128,38 @@ function readUsername(
   }
 
   let end = start;
-  while (end < input.length && !/[\s"'`\\/]/.test(input[end] ?? "")) end += 1;
+  const limit = nextLineBreak(input, start);
+  while (end < limit) {
+    if (input.startsWith("%20", end)) {
+      end += 3;
+      continue;
+    }
+    if (/[\s"'`\\/]/.test(input[end] ?? "") || input.startsWith("%2F", end) || input.startsWith("%2f", end)) break;
+    end += 1;
+  }
   if (end === start) return undefined;
   return { value: input.slice(start, end), end };
+}
+
+function nextLineBreak(input: string, start: number): number {
+  const nl = input.indexOf("\n", start);
+  const cr = input.indexOf("\r", start);
+  return minPositive(nl, cr) === -1 ? input.length : minPositive(nl, cr);
+}
+
+function indexOfBefore(input: string, needle: string, start: number, end: number): number {
+  const found = input.indexOf(needle, start);
+  return found === -1 || found >= end ? -1 : found;
+}
+
+function anonymizeEncodedHomePaths(input: string): string {
+  return input.replace(
+    /%(?:2[Ff])(?:home|Users|root|(?:mnt%(?:2[Ff])[A-Za-z]%(?:2[Ff])Users))%(?:2[Ff])((?:[^%\s"'`]|%20)+)/gi,
+    (match, user: string) => {
+      if (user === "[REDACTED_USER]" || user.includes("REDACTED_USER")) return match;
+      return match.replace(user, "[REDACTED_USER]");
+    },
+  );
 }
 
 function isPathBoundary(char: string | undefined): boolean {
@@ -140,8 +172,3 @@ function minPositive(a: number, b: number): number {
   return Math.min(a, b);
 }
 
-function decodePathEncodings(input: string): string {
-  if (!/%(?:2[Ff]|5[Cc]|20)/.test(input)) return input;
-  if (!/(?:home|Users|users|root|mnt)/i.test(input)) return input;
-  return input.replace(/%2[Ff]/g, "/").replace(/%5[Cc]/g, "\\").replace(/%20/g, " ");
-}

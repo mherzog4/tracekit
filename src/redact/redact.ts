@@ -122,7 +122,7 @@ const TEXT_RULES: TextRule[] = [
   { code: "openai_key", reason: "secret", find: (text) => findRegex(text, /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_API_KEY]") },
   { code: "slack_token", reason: "secret", find: (text) => findRegex(text, /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_SLACK_TOKEN]") },
   { code: "env_secret", reason: "secret", find: findAssignmentSecrets },
-  { code: "env_file", reason: "secret", find: findEnvFileValues },
+  { code: "env_file", reason: "secret", find: (text) => findEnvFileValues(text) },
   { code: "email", reason: "pii", find: findEmails },
   { code: "phone", reason: "pii", find: findPhones },
   { code: "ssn", reason: "pii", find: findSsns },
@@ -263,10 +263,16 @@ function findPrivateKeys(text: string): Array<{ start: number; end: number; repl
     const start = match.index;
     const afterBegin = start + match[0].length;
     const endMarker = text.indexOf("-----END ", afterBegin);
-    let end = text.length;
-    if (endMarker !== -1) {
+    let end: number | undefined;
+    if (endMarker !== -1 && isPemSpan(text.slice(afterBegin, endMarker))) {
       const close = text.indexOf("-----", endMarker + 9);
       end = close === -1 ? text.length : close + 5;
+    } else {
+      end = truncatedPrivateKeyEnd(text, afterBegin);
+    }
+    if (end === undefined) {
+      begin.lastIndex = afterBegin;
+      continue;
     }
     matches.push({ start, end, replacement: "[REDACTED_PRIVATE_KEY]" });
     begin.lastIndex = end;
@@ -307,21 +313,26 @@ function findAssignmentSecrets(text: string): Array<{ start: number; end: number
   });
 }
 
-function findEnvFileValues(text: string): Array<{ start: number; end: number; replacement: string }> {
-  if (!looksLikeEnvFile(text)) return [];
+function findEnvFileValues(
+  text: string,
+  options: { force?: boolean } = {},
+): Array<{ start: number; end: number; replacement: string }> {
+  if (!options.force && !looksLikeEnvFile(text)) return [];
   const matches: Array<{ start: number; end: number; replacement: string }> = [];
-  const lineRe = /^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(.*)$/gm;
+  const lineRe = /^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*/gm;
   let match: RegExpExecArray | null;
   while ((match = lineRe.exec(text)) !== null) {
-    const rawValue = match[3] ?? "";
-    const value = stripEnvComment(rawValue).trim();
-    if (!value || isRedactedPlaceholder(unquote(value))) continue;
-    const valueStart = match.index + match[0].length - rawValue.length;
-    matches.push({
-      start: valueStart,
-      end: valueStart + rawValue.length,
-      replacement: "[REDACTED_ENV]",
-    });
+    const valueStart = match.index + match[0].length;
+    const parsed = readEnvValue(text, valueStart);
+    const value = stripEnvComment(parsed.raw).trim();
+    if (value && !isRedactedPlaceholder(unquote(value))) {
+      matches.push({
+        start: valueStart,
+        end: parsed.end,
+        replacement: "[REDACTED_ENV]",
+      });
+    }
+    lineRe.lastIndex = parsed.end;
   }
   return matches;
 }
@@ -447,7 +458,7 @@ function scanUnknown(
   context: { envContext: boolean },
 ): void {
   if (typeof value === "string") {
-    if (context.envContext && !isRedactedPlaceholder(value) && value.trim() !== "") {
+    if (context.envContext && envContentHasResidual(value)) {
       findings.push({ rule: "env_file", line, path });
     }
     findings.push(...scanText(value, path, line));
@@ -483,8 +494,8 @@ function scanUnknown(
 }
 
 function redactEnvContent(value: string, hits: RedactionHit[]): string {
-  if (looksLikeEnvFile(value)) {
-    const matches = findEnvFileValues(value);
+  if (looksLikeEnvFile(value) || hasEnvAssignments(value)) {
+    const matches = findEnvFileValues(value, { force: true });
     if (matches.length === 0) return value;
     addHit(hits, "env_file", matches.length);
     return applyReplacements(value, matches);
@@ -494,9 +505,18 @@ function redactEnvContent(value: string, hits: RedactionHit[]): string {
   return "[REDACTED_ENV]";
 }
 
+function envContentHasResidual(value: string): boolean {
+  if (isRedactedPlaceholder(value) || value.trim() === "") return false;
+  if (looksLikeEnvFile(value) || hasEnvAssignments(value)) {
+    return findEnvFileValues(value, { force: true }).length > 0;
+  }
+  return true;
+}
+
 function objectTouchesEnvFile(value: Record<string, unknown>): boolean {
   for (const [key, child] of Object.entries(value)) {
     if (PATH_KEYS.has(key) && typeof child === "string" && isEnvPath(child)) return true;
+    if ((key === "command" || key === "cmd") && typeof child === "string" && mentionsEnvFile(child)) return true;
     if ((key === "arguments" || key === "canonical") && isObject(child) && objectTouchesEnvFile(child)) {
       return true;
     }
@@ -509,6 +529,10 @@ function objectTouchesEnvFile(value: Record<string, unknown>): boolean {
   return false;
 }
 
+function mentionsEnvFile(text: string): boolean {
+  return /(?:^|[\s"'`=])(?:\.\/|\.\\)?\.env(?:\.[A-Za-z0-9_-]+)?(?:$|[\s"'`])/.test(text);
+}
+
 function isEnvPath(path: string): boolean {
   const base = path.split(/[\\/]/).pop() ?? path;
   return base === ".env" || base.startsWith(".env.");
@@ -517,8 +541,65 @@ function isEnvPath(path: string): boolean {
 function looksLikeEnvFile(text: string): boolean {
   const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
   if (lines.length < 2) return false;
-  const assignments = lines.filter((line) => /^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/.test(line));
+  const assignments = lines.filter((line) =>
+    /^[ \t]*(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=/.test(line),
+  );
   return assignments.length >= 2 && assignments.length / lines.length >= 0.6;
+}
+
+function hasEnvAssignments(text: string): boolean {
+  return /^[ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/m.test(text);
+}
+
+function readEnvValue(text: string, start: number): { raw: string; end: number } {
+  if (start >= text.length) return { raw: "", end: start };
+  const quote = text[start];
+  if (quote === '"' || quote === "'") {
+    let end = start + 1;
+    while (end < text.length) {
+      if (text[end] === "\\" && end + 1 < text.length) {
+        end += 2;
+        continue;
+      }
+      if (text[end] === quote) {
+        end += 1;
+        break;
+      }
+      end += 1;
+    }
+    return { raw: text.slice(start, end), end };
+  }
+  let end = start;
+  while (end < text.length && text[end] !== "\n" && text[end] !== "\r") end += 1;
+  return { raw: text.slice(start, end), end };
+}
+
+function isPemSpan(span: string): boolean {
+  return /^[\sA-Za-z0-9+/=:-]*$/.test(span);
+}
+
+function truncatedPrivateKeyEnd(text: string, afterBegin: number): number | undefined {
+  let index = afterBegin;
+  while (index < text.length && /\s/.test(text[index] ?? "")) index += 1;
+  if (index >= text.length) return undefined;
+  const rest = text.slice(index);
+  if (!/^(?:Proc-Type:|DEK-Info:|[A-Za-z0-9+/=]{16,})/.test(rest)) return undefined;
+  let end = index;
+  while (end < text.length) {
+    const lineEnd = text.indexOf("\n", end);
+    const line = text.slice(end, lineEnd === -1 ? text.length : lineEnd).trim();
+    if (line === "") {
+      end = lineEnd === -1 ? text.length : lineEnd + 1;
+      continue;
+    }
+    if (/^(?:Proc-Type:|DEK-Info:|[A-Za-z0-9+/=]+)$/.test(line) || line.startsWith("-----END ")) {
+      end = lineEnd === -1 ? text.length : lineEnd + 1;
+      if (line.startsWith("-----END ")) break;
+      continue;
+    }
+    break;
+  }
+  return end > afterBegin ? end : undefined;
 }
 
 function annotateAtifRecord(original: unknown, redacted: unknown): unknown {
@@ -845,9 +926,9 @@ function addHit(target: RedactionHit[], code: string, count: number): void {
 }
 
 function uniqueKey(out: Record<string, unknown>, key: string): string {
-  if (!(key in out)) return key;
+  if (!Object.hasOwn(out, key)) return key;
   let index = 2;
-  while (`${key}#${index}` in out) index += 1;
+  while (Object.hasOwn(out, `${key}#${index}`)) index += 1;
   return `${key}#${index}`;
 }
 

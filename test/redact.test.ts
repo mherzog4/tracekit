@@ -9,7 +9,7 @@ import { sessionToAtifJsonl, sessionsToAtifJsonl } from "../src/atif/document";
 import { validateAtifJsonl } from "../src/atif/validator";
 import { runDetectors } from "../src/detectors/index";
 import { sessionsToEvalJsonl } from "../src/export/evals";
-import { redactJsonl, redactText, redactValue, scanJsonl, scanText } from "../src/redact/redact";
+import { redactJsonl, redactText, redactValue, scanJsonl, scanText, scanValue } from "../src/redact/redact";
 import { buildReport } from "../src/report/report";
 import { FIXTURES, readFixture } from "./helpers";
 
@@ -301,6 +301,62 @@ describe("redactor", () => {
     expect(result.text).toContain("input_tokens=42");
     expect(result.text).toContain("sk-short");
     expect(scanText(result.text)).toEqual([]);
+  });
+
+  test("check-redaction accepts masked dotenv output", () => {
+    const redacted = redactValue({
+      name: "Read",
+      arguments: { path: ".env" },
+      output: [{ type: "text", text: "HOST=localhost\nFEATURE_FLAG=true\n" }],
+    });
+    expect(scanValue(redacted)).toEqual([]);
+  });
+
+  test("does not treat ordinary source assignments as dotenv data", () => {
+    const source = "x = 1\ny = 2\nprint(x + y)\n";
+    expect(redactText(source).text).toBe(source);
+  });
+
+  test("preserves unrelated URL encoding when anonymizing home paths", () => {
+    const input = "curl https://example.test/search?q=home%20office; ls /home/alice/project";
+    const result = redactText(input);
+    expect(result.text).toContain("home%20office");
+    expect(result.text).toContain("/home/[REDACTED_USER]/project");
+    expect(result.text).not.toContain("/home/alice/");
+  });
+
+  test("does not swallow search commands that mention a PEM header", () => {
+    const command = "rg -- '-----BEGIN RSA PRIVATE KEY-----' src/";
+    expect(redactText(command).text).toBe(command);
+  });
+
+  test("keeps inherited argument names such as constructor", () => {
+    const redacted = redactValue({ constructor: "Widget", toString: "label" });
+    expect(redacted).toEqual({ constructor: "Widget", toString: "label" });
+  });
+
+  test("redacts dotenv values read through shell commands", () => {
+    const redacted = redactValue({
+      name: "Bash",
+      arguments: { command: "cat .env" },
+      output: [{ type: "text", text: "HOST=db.internal\n" }],
+    });
+    expect(JSON.stringify(redacted)).not.toContain("db.internal");
+  });
+
+  test("redacts multiline quoted dotenv values", () => {
+    const redacted = redactValue({
+      arguments: { path: ".env" },
+      outputText: 'TOKEN="line1\nsuper-secret-continuation"\nHOST=localhost\n',
+    });
+    expect(JSON.stringify(redacted)).not.toContain("super-secret-continuation");
+  });
+
+  test("anonymizes a bare home path before a later slash-containing line", () => {
+    const result = redactText("/home/alice\nsrc/app.ts");
+    expect(result.text).toContain("/home/[REDACTED_USER]");
+    expect(result.text).not.toContain("/home/alice");
+    expect(result.text).toContain("src/app.ts");
   });
 
   test("pathological regex inputs stay linear", () => {
