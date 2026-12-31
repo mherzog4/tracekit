@@ -70,13 +70,15 @@ function runHookCli(opts: {
         await writeFailOpen("usage", "--max-retries must be >= 0");
         return;
       }
-      const stdinText = await readStdin();
+      const started = Date.now();
+      const stdinText = await readStdin(opts.timeoutMs);
+      const remaining = Math.max(0, opts.timeoutMs - (Date.now() - started));
       const summary = await runHook({
         path: Option.isSome(opts.path) ? opts.path.value : undefined,
         harness: Option.isSome(opts.harness) ? (opts.harness.value as HarnessName) : undefined,
         sessionId: Option.isSome(opts.sessionId) ? opts.sessionId.value : undefined,
         out: opts.out,
-        timeoutMs: opts.timeoutMs,
+        timeoutMs: remaining,
         feedback: opts.feedback || opts.continueOnFailure,
         maxRetries: opts.maxRetries,
         noRedact: opts.noRedact,
@@ -89,17 +91,24 @@ function runHookCli(opts: {
       if (stderr) process.stderr.write(stderr);
       await ConsoleLog(failOpenStdout(summary).trimEnd());
       process.exitCode = 0;
+      if (summary.warning?.code === "timeout") process.exit(0);
     },
     catch: (error) => error,
   }).pipe(
     Effect.catchAll((error) =>
       Effect.sync(() => {
+        const timedOut = error instanceof Error && (error.name === "AbortError" || /timed out/.test(error.message));
         const message = error instanceof Error ? error.message : String(error);
         process.stderr.write(
-          `${JSON.stringify({ ok: false, command: "hook", warning: { code: "hook_failed", message } })}\n`,
+          `${JSON.stringify({
+            ok: false,
+            command: "hook",
+            warning: { code: timedOut ? "timeout" : "hook_failed", message },
+          })}\n`,
         );
         process.stdout.write("{}\n");
         process.exitCode = 0;
+        if (timedOut) process.exit(0);
       }),
     ),
   );
@@ -150,11 +159,32 @@ async function writeFailOpen(code: string, message: string): Promise<void> {
   process.exitCode = 0;
 }
 
-async function readStdin(): Promise<string> {
+async function readStdin(timeoutMs: number): Promise<string> {
   if (process.stdin.isTTY) return "";
+  if (timeoutMs <= 0) {
+    const error = new Error(`hook timed out after ${timeoutMs}ms`);
+    error.name = "AbortError";
+    throw error;
+  }
   const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      (async () => {
+        for await (const chunk of process.stdin) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`hook timed out after ${timeoutMs}ms`);
+          error.name = "AbortError";
+          reject(error);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   return Buffer.concat(chunks).toString("utf8");
 }

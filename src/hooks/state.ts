@@ -36,10 +36,6 @@ export async function writeHookState(storeDir: string, state: HookStateFile): Pr
   await writeFileAtomic(hookStatePath(storeDir), `${JSON.stringify(state, null, 2)}\n`, 0o600);
 }
 
-export function nextContinueCount(
-  previous: HookSessionState | undefined,
-  fingerprint: string,
-): number {
-  if (!previous || previous.fingerprint !== fingerprint) return 0;
-  return previous.continue_count;
+export function nextContinueCount(previous: HookSessionState | undefined): number {
+  return previous?.continue_count ?? 0;
 }

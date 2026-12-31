@@ -312,7 +312,9 @@ export async function ingestOneSession(options: {
   path: string;
   out: string;
   harness?: HarnessName;
+  signal?: AbortSignal;
 }): Promise<IngestOneResult> {
+  throwIfAborted(options.signal);
   const discovered = await discoverSessionsDetailed({
     paths: [options.path],
     harnesses: options.harness ? [options.harness] : undefined,
@@ -347,6 +349,7 @@ export async function ingestOneSession(options: {
   }
 
   const loaded = await loadOne(item.harness, item.path, item.relatedPaths);
+  throwIfAborted(options.signal);
   if (isCorruptEmptySession(loaded)) {
     throw new Error(`corrupt session file: ${item.path}`);
   }
@@ -357,6 +360,7 @@ export async function ingestOneSession(options: {
   if (!validated.ok) {
     throw new Error(validated.issues[0]?.message ?? "ATIF validation failed");
   }
+  throwIfAborted(options.signal);
   const entry = await persistSession(options.out, merged, jsonl);
   await withStoreLock(options.out, async () => {
     await upsertIndexedSession(options.out, merged, findings, entry.file, [fingerprint]);
@@ -573,4 +577,11 @@ function toSkip(failure: LoadFailure): IngestSkip {
     code: failure.code,
     message: failure.message,
   };
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const error = new Error("hook timed out");
+  error.name = "AbortError";
+  throw error;
 }

@@ -1,5 +1,5 @@
 import type { HookScope, HookTarget } from "./types";
-import { HOOK_COMMAND_MARKER } from "./types";
+import { HOOK_STATUS_MESSAGE } from "./types";
 
 export function defaultHookArgv(argv1 = process.argv[1], execPath = process.execPath): string[] {
   if (argv1?.endsWith("cli.ts")) return ["bun", argv1, "hook", "run"];
@@ -31,7 +31,7 @@ export function claudeSettingsSnippet(command: string, timeoutMs: number): Recor
               type: "command",
               command,
               timeout: Math.max(1, Math.ceil(timeoutMs / 1000) + 2),
-              statusMessage: "TraceKit post-run analysis",
+              statusMessage: HOOK_STATUS_MESSAGE,
             },
           ],
         },
@@ -42,7 +42,7 @@ export function claudeSettingsSnippet(command: string, timeoutMs: number): Recor
 
 export function codexHooksSnippet(command: string, timeoutMs: number): Record<string, unknown> {
   return {
-    description: "TraceKit post-run analysis",
+    description: HOOK_STATUS_MESSAGE,
     hooks: {
       Stop: [
         {
@@ -51,7 +51,7 @@ export function codexHooksSnippet(command: string, timeoutMs: number): Record<st
               type: "command",
               command,
               timeout: Math.max(1, Math.ceil(timeoutMs / 1000) + 2),
-              statusMessage: "TraceKit post-run analysis",
+              statusMessage: HOOK_STATUS_MESSAGE,
             },
           ],
         },
@@ -67,7 +67,10 @@ import { spawn } from "node:child_process";
 const ARGV = ${JSON.stringify(argv)};
 
 export default function (pi) {
+  let continuedThisCycle = false;
+
   pi.on("agent_settled", async (_event, ctx) => {
+    continuedThisCycle = false;
     const sessionPath = ctx.sessionManager.getSessionFile();
     if (!sessionPath) return;
     await runTracekit(sessionPath, false);
@@ -75,10 +78,12 @@ export default function (pi) {
 
   pi.on("agent_before_settle", async (_event, ctx) => {
     if (process.env.TRACEKIT_HOOK_FEEDBACK !== "1") return;
+    if (continuedThisCycle) return;
     const sessionPath = ctx.sessionManager.getSessionFile();
     if (!sessionPath) return;
     const summary = await runTracekit(sessionPath, true);
     if (summary && summary.decision === "block" && typeof summary.reason === "string") {
+      continuedThisCycle = true;
       return {
         entries: [
           {
@@ -154,10 +159,10 @@ if [ -n "$status" ] && [ "$status" != "done" ] && [ "$status" != "idle" ]; then
   exit 0
 fi
 if [ -z "$session_path" ] && [ -n "\${HERDR_BIN_PATH:-}" ] && [ -n "\${HERDR_PANE_ID:-}" ]; then
-  pane_json=$("\${HERDR_BIN_PATH}" pane get "\${HERDR_PANE_ID}" --json 2>/dev/null || true)
-  session_path=$(printf '%s' "$pane_json" | sed -n 's/.*"agent_session_path"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p')
-  if [ -z "$session_id" ]; then
-    session_id=$(printf '%s' "$pane_json" | sed -n 's/.*"agent_session_id"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p')
+  pane_json=$("\${HERDR_BIN_PATH}" pane get "\${HERDR_PANE_ID}" 2>/dev/null || true)
+  if [ -n "$pane_json" ]; then
+    printf '%s' "$pane_json" | ${command} >/dev/null || true
+    exit 0
   fi
 fi
 if [ -n "$session_path" ]; then
@@ -179,8 +184,13 @@ exit 0
 `;
 }
 
-export function isTracekitHookCommand(command: unknown): boolean {
-  return typeof command === "string" && command.includes(HOOK_COMMAND_MARKER);
+export function isTracekitHookCommand(command: unknown, statusMessage?: unknown): boolean {
+  if (typeof statusMessage === "string" && statusMessage === HOOK_STATUS_MESSAGE) return true;
+  if (typeof command !== "string") return false;
+  return (
+    /(?:^|[\s'"/])tracekit(?:\.exe)?\s+hook\s+run(?:\s|$)/.test(command) ||
+    /(?:cli\.(?:ts|js)|[/\\]tracekit(?:\.exe)?)\s+hook\s+run(?:\s|$)/.test(command)
+  );
 }
 
 export function targetPaths(target: HookTarget, scope: HookScope, home: string, cwd: string): string[] {

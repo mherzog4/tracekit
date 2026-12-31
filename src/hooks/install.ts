@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, stat, unlink } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rmdir, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { writeFileAtomic } from "../io/atomic";
@@ -167,7 +167,10 @@ async function uninstallTarget(
   }
   if (target === "herdr") {
     const dir = dirname(paths[0]!);
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    const remaining = await readdir(dir).catch(() => undefined);
+    if (remaining && remaining.length === 0) {
+      await rmdir(dir).catch(() => undefined);
+    }
   }
   return files;
 }
@@ -216,7 +219,8 @@ function stripTracekitHandlers(group: unknown): unknown | undefined {
   if (!Array.isArray(record["hooks"])) return record;
   const hooks = (record["hooks"] as unknown[]).filter((handler) => {
     if (!handler || typeof handler !== "object") return true;
-    return !isTracekitHookCommand((handler as Record<string, unknown>)["command"]);
+    const recordHandler = handler as Record<string, unknown>;
+    return !isTracekitHookCommand(recordHandler["command"], recordHandler["statusMessage"]);
   });
   if (hooks.length === 0) return undefined;
   record["hooks"] = hooks;
@@ -224,15 +228,18 @@ function stripTracekitHandlers(group: unknown): unknown | undefined {
 }
 
 async function readJson(path: string): Promise<Record<string, unknown>> {
+  let text: string;
   try {
-    const parsed = JSON.parse(await readFile(path, "utf8")) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Start from an empty object when the file is missing or invalid.
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
-  return {};
+  const parsed = JSON.parse(text) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Expected a JSON object in ${path}`);
+  }
+  return parsed as Record<string, unknown>;
 }
 
 async function writeJson(path: string, value: Record<string, unknown>): Promise<void> {

@@ -8,7 +8,7 @@ export type HookScope = (typeof HOOK_SCOPES)[number];
 
 export const DEFAULT_HOOK_TIMEOUT_MS = 10_000;
 export const DEFAULT_HOOK_MAX_RETRIES = 1;
-export const HOOK_COMMAND_MARKER = "hook run";
+export const HOOK_STATUS_MESSAGE = "TraceKit post-run analysis";
 
 export interface HookWarning {
   code: string;
@@ -79,6 +79,7 @@ export interface RunHookOptions {
   env?: NodeJS.ProcessEnv;
   home?: string;
   cwd?: string;
+  signal?: AbortSignal;
 }
 
 export interface HookInstallResult {

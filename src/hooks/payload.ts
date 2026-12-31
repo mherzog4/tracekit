@@ -23,6 +23,8 @@ export async function parseHookInput(options: {
   const fromStdin = parseJsonObject(options.stdinText);
   const raw = { ...fromEnv, ...fromStdin };
 
+  const pane = unwrapPane(raw);
+  const agentSession = asRecord(pane["agent_session"] ?? raw["agent_session"]);
   const sessionPath =
     firstString(options.path) ??
     firstString(raw["transcript_path"]) ??
@@ -31,6 +33,7 @@ export async function parseHookInput(options: {
     firstString(raw["sessionPath"]) ??
     firstString(raw["agent_session_path"]) ??
     firstString(raw["agentSessionPath"]) ??
+    (agentSession["kind"] === "path" ? firstString(agentSession["value"]) : undefined) ??
     firstString(env["TRACEKIT_SESSION_PATH"]) ??
     firstString(env["PI_SESSION_FILE"]) ??
     firstString(env["PI_SESSION_PATH"]);
@@ -40,6 +43,7 @@ export async function parseHookInput(options: {
     firstString(raw["session_id"]) ??
     firstString(raw["sessionId"]) ??
     firstString(raw["agent_session_id"]) ??
+    (agentSession["kind"] === "id" ? firstString(agentSession["value"]) : undefined) ??
     firstString(env["PI_SESSION_ID"]) ??
     firstString(env["SESSION_ID"]);
 
@@ -109,6 +113,8 @@ function inferHarness(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): Har
   const explicit =
     aliasHarness(firstString(raw["harness"])) ??
     aliasHarness(firstString(raw["agent"])) ??
+    aliasHarness(firstString(asRecord(raw["agent_session"])["agent"])) ??
+    aliasHarness(firstString(asRecord(unwrapPane(raw)["agent_session"])["agent"])) ??
     aliasHarness(firstString(env["TRACEKIT_HARNESS"]));
   if (explicit) return explicit;
   if (firstString(raw["turn_id"]) || firstString(raw["turnId"])) return "codex-cli";
@@ -136,4 +142,19 @@ function aliasHarness(value: string | undefined): HarnessName | undefined {
 
 function firstString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function unwrapPane(raw: Record<string, unknown>): Record<string, unknown> {
+  const result = asRecord(raw["result"]);
+  if (Object.keys(result).length > 0) return result;
+  const pane = asRecord(raw["pane"]);
+  if (Object.keys(pane).length > 0) return pane;
+  return raw;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
 }

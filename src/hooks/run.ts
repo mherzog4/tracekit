@@ -31,25 +31,26 @@ export async function runHook(options: RunHookOptions): Promise<HookSummary> {
     });
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await Promise.race([
-      executeHook(options, started, timeoutMs),
+      executeHook({ ...options, signal: controller.signal }, started, timeoutMs),
       new Promise<HookSummary>((_, reject) => {
-        timer = setTimeout(() => reject(new HookTimeoutError(timeoutMs)), timeoutMs);
+        controller.signal.addEventListener("abort", () => reject(new HookTimeoutError(timeoutMs)), { once: true });
       }),
     ]);
   } catch (error) {
-    const warning: HookWarning =
-      error instanceof HookTimeoutError
-        ? { code: "timeout", message: error.message }
-        : {
-            code: classifyWarning(error),
-            message: error instanceof Error ? error.message : String(error),
-          };
+    const timedOut = error instanceof HookTimeoutError || (error instanceof Error && error.name === "AbortError");
+    const warning: HookWarning = timedOut
+      ? { code: "timeout", message: `hook timed out after ${timeoutMs}ms` }
+      : {
+          code: classifyWarning(error),
+          message: error instanceof Error ? error.message : String(error),
+        };
     return failOpenSummary(options, started, timeoutMs, warning);
   } finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
   }
 }
 
@@ -72,6 +73,7 @@ async function executeHook(
   started: number,
   timeoutMs: number,
 ): Promise<HookSummary> {
+  throwIfAborted(options.signal);
   const input = await parseHookInput({
     path: options.path,
     harness: options.harness,
@@ -87,11 +89,16 @@ async function executeHook(
     });
   }
 
-  const sessionPath = await resolveSessionPath(input, { home: options.home, cwd: options.cwd });
+  const sessionPath = await resolveSessionPath(input, {
+    home: options.home,
+    cwd: options.cwd,
+    signal: options.signal,
+  });
   const ingested = await ingestOneSession({
     path: sessionPath,
     out: options.out,
     harness: input.harness,
+    signal: options.signal,
   });
 
   const waste = buildWasteReport([ingested.session], ingested.findings, DEFAULT_PRICE_TABLE);
@@ -99,7 +106,7 @@ async function executeHook(
   const feedback = Boolean(options.feedback);
   const state = await readHookState(options.out);
   const previous = state.sessions[ingested.session.sessionId];
-  const retryCount = nextContinueCount(previous, ingested.fingerprint);
+  const retryCount = ingested.findings.length === 0 ? 0 : nextContinueCount(previous);
   const guard = decideContinue({
     feedback,
     findings: ingested.findings,
@@ -108,6 +115,7 @@ async function executeHook(
     maxRetries,
   });
 
+  throwIfAborted(options.signal);
   state.sessions[ingested.session.sessionId] = {
     fingerprint: ingested.fingerprint,
     continue_count: guard.continueRequested ? retryCount + 1 : retryCount,
@@ -243,6 +251,13 @@ function emptySuccess(
       reason: warning.code,
     },
   };
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const error = new Error("hook timed out");
+  error.name = "AbortError";
+  throw error;
 }
 
 function classifyWarning(error: unknown): string {

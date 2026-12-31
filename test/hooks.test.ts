@@ -224,8 +224,8 @@ describe("post-run hooks", () => {
       group.hooks.map((hook) => hook.command),
     );
     expect(commands).toContain("echo keep-me");
-    expect(commands.some((command: string) => command.includes("hook run"))).toBe(true);
-    expect(await readFile(join(work, ".codex", "hooks.json"), "utf8")).toContain("hook run");
+    expect(commands.some((command: string) => /(?:tracekit|cli\.(?:ts|js)).*hook run/.test(command))).toBe(true);
+    expect(await readFile(join(work, ".codex", "hooks.json"), "utf8")).toMatch(/(?:tracekit|cli\.(?:ts|js)).*hook run/);
     expect(await readFile(join(work, ".pi", "agent", "extensions", "tracekit-hook.ts"), "utf8")).toContain(
       "agent_settled",
     );
@@ -240,6 +240,87 @@ describe("post-run hooks", () => {
       group.hooks.map((hook) => hook.command),
     );
     expect(remaining).toEqual(["echo keep-me"]);
+  });
+
+  test("install preserves unrelated hook run handlers and refuses malformed settings", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-hook-preserve-"));
+    await mkdir(join(work, ".codex"), { recursive: true });
+    await writeFile(
+      join(work, ".codex", "hooks.json"),
+      `${JSON.stringify(
+        {
+          hooks: {
+            Stop: [{ hooks: [{ type: "command", command: "team-review hook run" }] }],
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const installed = await runCli(["hook", "install", "--target", "codex"], work);
+    expect(installed.code).toBe(0);
+    const hooks = JSON.parse(await readFile(join(work, ".codex", "hooks.json"), "utf8"));
+    const commands = hooks.hooks.Stop.flatMap((group: { hooks: Array<{ command: string }> }) =>
+      group.hooks.map((hook) => hook.command),
+    );
+    expect(commands).toContain("team-review hook run");
+
+    await mkdir(join(work, ".claude"), { recursive: true });
+    await writeFile(join(work, ".claude", "settings.json"), "{not-json");
+    const broken = await runCli(["hook", "install", "--target", "claude-code"], work);
+    expect(broken.code).not.toBe(0);
+    expect(await readFile(join(work, ".claude", "settings.json"), "utf8")).toBe("{not-json");
+  });
+
+  test("herdr uninstall leaves unrelated plugin files in place", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-hook-herdr-"));
+    const installed = await runCli(["hook", "install", "--target", "herdr"], work);
+    expect(installed.code).toBe(0);
+    const pluginDir = join(work, ".config", "herdr", "plugins", "tracekit");
+    await writeFile(join(pluginDir, "notes.txt"), "keep me\n");
+    const script = await readFile(join(pluginDir, "on-agent-done.sh"), "utf8");
+    expect(script).toContain('pane get "${HERDR_PANE_ID}"');
+    expect(script).not.toContain("--json");
+    const uninstalled = await runCli(["hook", "uninstall", "--target", "herdr"], work);
+    expect(uninstalled.code).toBe(0);
+    expect(await readFile(join(pluginDir, "notes.txt"), "utf8")).toBe("keep me\n");
+  });
+
+  test("feedback retry guard survives transcript fingerprint changes", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-hook-loop-"));
+    const store = join(work, "store");
+    const session = join(work, "sess-cc-1.jsonl");
+    await writeFile(session, await readFile(CLAUDE, "utf8"));
+    const first = await runCli(
+      ["hook", "run", "--path", session, "--out", store, "--feedback", "--timeout-ms", "15000"],
+      work,
+    );
+    expect(JSON.parse(first.stdout).continue_requested).toBe(true);
+    await writeFile(session, `${await readFile(session, "utf8")}\n`);
+    const second = await runCli(
+      ["hook", "run", "--path", session, "--out", store, "--feedback", "--timeout-ms", "15000"],
+      work,
+    );
+    const summary = JSON.parse(second.stdout);
+    expect(summary.continue_requested).toBe(false);
+    expect(summary.loop_guard.reason).toBe("max_retries");
+  });
+
+  test("herdr pane get JSON resolves agent_session path", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-hook-pane-"));
+    const store = join(work, "store");
+    const result = await runCli(["hook", "run", "--out", store, "--timeout-ms", "15000"], work, {
+      stdin: JSON.stringify({
+        result: {
+          pane_id: "w1:p1",
+          agent: "claude",
+          agent_session: { source: "herdr:claude", agent: "claude", kind: "path", value: CLAUDE },
+        },
+      }),
+    });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).ok).toBe(true);
+    expect(JSON.parse(result.stdout).harness).toBe("claude-code");
   });
 
   test("hook modules do not open network clients", async () => {
