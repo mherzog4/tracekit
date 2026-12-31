@@ -33,11 +33,28 @@ export function corpusDigest(sessions: NormalizedSession[]): string {
         trajectoryId: trajectory.trajectoryId,
         model: trajectory.model ?? null,
         status: trajectory.status ?? null,
+        parentTrajectoryId: trajectory.parentTrajectoryId ?? null,
+        cwd: trajectory.cwd ?? null,
         steps: trajectory.steps.map((step) => ({
           stepId: step.stepId,
           source: step.source,
           text: step.text,
+          model: step.model ?? null,
           metrics: step.metrics ?? null,
+          originalTrajectoryId: step.originalTrajectoryId ?? null,
+          compaction: step.compaction ?? null,
+          actions: step.actions.map((action) => ({
+            actionId: action.actionId,
+            name: action.name,
+            arguments: action.arguments,
+            outputText: action.outputText,
+            errored: action.errored,
+            command: action.command ?? null,
+            path: action.path ?? null,
+            exitCode: action.exitCode ?? null,
+            childTrajectoryId: action.childTrajectoryId ?? null,
+            canonicalType: action.canonicalType ?? null,
+          })),
         })),
       })),
     }))
@@ -58,9 +75,7 @@ export function buildAtlasMetrics(
   const findings = ordered.flatMap((session) => runDetectors(session));
   const waste = buildWasteReport(ordered, findings, table);
   const harnesses = unique(ordered.map((session) => session.harness)).sort();
-  const models = unique(
-    ordered.flatMap((session) => session.trajectories.map((trajectory) => trajectory.model ?? "unknown")),
-  ).sort();
+  const models = unique(ordered.flatMap((session) => sessionModels(session))).sort();
 
   return {
     schema_version: ATLAS_SCHEMA_VERSION,
@@ -210,11 +225,11 @@ function harnessModeBuckets(
 function sessionMetric(session: NormalizedSession, table: PriceTable): AtlasSessionMetric {
   const findings = runDetectors(session);
   const waste = buildWasteReport([session], findings, table);
-  const models = unique(session.trajectories.map((trajectory) => trajectory.model ?? "unknown"));
+  const models = sessionModels(session);
   return {
     session_id: session.sessionId,
     harness: session.harness,
-    model: models.length === 1 ? models[0]! : models.sort().join(","),
+    model: models.length === 1 ? models[0]! : models.join(","),
     finding_count: findings.length,
     wasted_tokens: waste.totals.wasted_tokens,
     cost: waste.totals.cost,
@@ -238,8 +253,22 @@ function sessionsWithDetector(sessions: NormalizedSession[], findings: Finding[]
 }
 
 function countSessionsForModel(sessions: NormalizedSession[], model: string): number {
-  return sessions.filter((session) => session.trajectories.some((trajectory) => (trajectory.model ?? "unknown") === model))
-    .length;
+  return sessions.filter((session) => sessionModels(session).includes(model)).length;
+}
+
+export function sessionModels(session: NormalizedSession): string[] {
+  const models = new Set<string>();
+  for (const trajectory of session.trajectories) {
+    if (trajectory.steps.length === 0) {
+      models.add(trajectory.model ?? "unknown");
+      continue;
+    }
+    for (const step of trajectory.steps) {
+      models.add(step.model ?? trajectory.model ?? "unknown");
+    }
+  }
+  if (models.size === 0) models.add("unknown");
+  return [...models].sort();
 }
 
 function sessionHarness(finding: Finding, sessions: NormalizedSession[]): string {

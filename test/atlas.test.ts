@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { atlasFixturePaths, loadAtlasSessions } from "../src/atlas/load";
 import { runAtlas } from "../src/atlas/pipeline";
-import { checkAtlasRedaction, scanArtifact } from "../src/atlas/redaction";
+import { scanArtifact, verifyAtlasOutput } from "../src/atlas/redaction";
 import { parseExclusionList, reviewExclusions } from "../src/atlas/exclusions";
 import { ATLAS_RANKING_DISCLAIMER } from "../src/atlas/methodology";
+import { corpusDigest, buildAtlasMetrics } from "../src/atlas/metrics";
+import { csvEscape } from "../src/atlas/stable";
+import { buildAtlasDataset } from "../src/atlas/dataset";
+import { runIngest } from "../src/ingest/pipeline";
+import { readStore } from "../src/store/store";
+import { action, makeSession, step } from "./helpers";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -128,9 +134,10 @@ describe("Harness Failure Atlas", () => {
     expect(dataset).not.toContain("/home/alice/");
     expect(dataset).not.toContain("sess-secret-client");
 
-    const check = await checkAtlasRedaction(first);
+    const check = await verifyAtlasOutput(first);
     expect(check.ok).toBe(true);
     expect(check.finding_count).toBe(0);
+    expect(check.consistent).toBe(true);
 
     const chart = await readFile(join(first, "charts/shock-wasted-tokens.svg"), "utf8");
     expect(chart.startsWith("<svg")).toBe(true);
@@ -246,4 +253,121 @@ describe("Harness Failure Atlas", () => {
     const metricsStat = await stat(join(out, "metrics.json"));
     expect(metricsStat.mode & 0o777).toBe(0o600);
   }, 30000);
+
+  test("relative directory exclusions match absolute session paths", async () => {
+    const cwd = resolve("clients/acme");
+    const session = makeSession({
+      sessionId: "sess-rel",
+      cwd,
+      sourcePath: join(cwd, "run.jsonl"),
+    });
+    session.trajectories[0]!.cwd = cwd;
+    const rules = parseExclusionList("./clients/acme\n");
+    const review = reviewExclusions([session], rules, {
+      consent: "personal",
+      corpusKind: "fixture",
+      accepted: false,
+    });
+    expect(review.excluded_count).toBe(1);
+    expect(review.excluded[0]?.session_id).toBe("sess-rel");
+  });
+
+  test("corpus digest changes when only an action outcome changes", () => {
+    const failed = makeSession({
+      steps: [step(1, "agent", "retry", [action("a1", "Bash", { command: "false" }, { errored: true, command: "false" })])],
+    });
+    const succeeded = makeSession({
+      steps: [step(1, "agent", "retry", [action("a1", "Bash", { command: "false" }, { errored: false, command: "false" })])],
+    });
+    expect(corpusDigest([failed])).not.toBe(corpusDigest([succeeded]));
+  });
+
+  test("model switches count sessions for every step model", () => {
+    const session = makeSession({
+      steps: [
+        step(1, "agent", "first", [], { model: "model-a" }),
+        step(2, "agent", "second", [], { model: "model-b" }),
+      ],
+    });
+    session.trajectories[0]!.model = "model-b";
+    const metrics = buildAtlasMetrics([session], { corpusKind: "fixture", excludedCount: 0 });
+    expect(metrics.corpus.models).toEqual(["model-a", "model-b"]);
+    expect(metrics.by_model.find((bucket) => bucket.key === "model-a")?.session_count ?? 0).toBeGreaterThanOrEqual(0);
+    expect(metrics.sessions[0]?.model).toBe("model-a,model-b");
+    const counted = ["model-a", "model-b"].map(
+      (model) => metrics.sessions.filter((row) => row.model.split(",").includes(model)).length,
+    );
+    expect(counted).toEqual([1, 1]);
+  });
+
+  test("ingested stores do not duplicate failure extensions in the atlas ATIF", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-atlas-store-"));
+    const store = join(work, "store");
+    await runIngest({
+      paths: [join(ROOT, "test/fixtures/claude-code/sess-cc-1.jsonl")],
+      out: store,
+    });
+    const sessions = await readStore(store);
+    const metrics = buildAtlasMetrics(sessions, { corpusKind: "fixture", excludedCount: 0 });
+    const dataset = buildAtlasDataset(sessions, metrics);
+    const findingRows = dataset["data/findings.jsonl"].trim().split("\n").filter(Boolean);
+    const extensionRows = dataset["data/trajectories.atif.jsonl"]
+      .split("\n")
+      .filter((line) => line.includes("io.tracekit.failures"));
+    expect(findingRows.length).toBeGreaterThan(0);
+    expect(extensionRows).toHaveLength(1);
+    const payload = JSON.parse(extensionRows[0]!) as { extension: { data: { findings: unknown[] } } };
+    expect(payload.extension.data.findings).toHaveLength(findingRows.length);
+  });
+
+  test("review-only invalidates a previous dataset and check-redaction rejects it", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-atlas-stale-"));
+    const sessions = await loadAtlasSessions({ fixture: true, cwd: ROOT });
+    const fixture = await atlasFixturePaths(ROOT);
+    await runAtlas({
+      sessions,
+      outDir: work,
+      consent: "personal",
+      corpusKind: "fixture",
+      exclusionFile: fixture.exclusions,
+      acceptExclusions: true,
+    });
+    expect(await stat(join(work, "metrics.json"))).toBeDefined();
+    await runAtlas({
+      sessions,
+      outDir: work,
+      consent: "personal",
+      corpusKind: "fixture",
+      exclusionFile: fixture.exclusions,
+      reviewOnly: true,
+    });
+    expect(await readdir(work)).toEqual(["exclusions-review.json"]);
+    const check = await verifyAtlasOutput(work);
+    expect(check.ok).toBe(false);
+    expect(check.consistent).toBe(false);
+  });
+
+  test("atlas staging does not delete an unrelated .staging directory", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-atlas-stage-"));
+    const foreign = join(work, ".staging");
+    await mkdir(foreign, { recursive: true });
+    await writeFile(join(foreign, "keep.txt"), "keep\n");
+    const sessions = await loadAtlasSessions({ fixture: true, cwd: ROOT });
+    const fixture = await atlasFixturePaths(ROOT);
+    await runAtlas({
+      sessions,
+      outDir: work,
+      consent: "personal",
+      corpusKind: "fixture",
+      exclusionFile: fixture.exclusions,
+      acceptExclusions: true,
+    });
+    expect(await readFile(join(foreign, "keep.txt"), "utf8")).toBe("keep\n");
+  });
+
+  test("CSV export neutralizes spreadsheet formulas", () => {
+    expect(csvEscape("=1+1")).toBe("'=1+1");
+    expect(csvEscape("+SUM(A1)")).toBe("'+SUM(A1)");
+    expect(csvEscape("@model")).toBe("'@model");
+  });
 });

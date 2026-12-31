@@ -8,7 +8,7 @@ import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
 import { atlasFixturePaths, loadAtlasSessions } from "../atlas/load";
 import { parseConsent, runAtlas } from "../atlas/pipeline";
-import { checkAtlasRedaction } from "../atlas/redaction";
+import { verifyAtlasOutput } from "../atlas/redaction";
 import type { AtlasCorpusKind } from "../atlas/types";
 import { runDetectors } from "../detectors/index";
 import { sessionsToEvalJsonl } from "../export/evals";
@@ -290,7 +290,7 @@ export const atlasCommand = Command.make(
     runCli(opts.json, async () => {
       if (opts.checkRedaction) {
         if (Option.isNone(opts.in)) throw usageError("atlas --check-redaction requires --in <atlas-out-dir>");
-        const result = await checkAtlasRedaction(opts.in.value);
+        const result = await verifyAtlasOutput(opts.in.value);
         await ConsoleLog(JSON.stringify({ command: "atlas", check_redaction: true, in: opts.in.value, ...result }, null, 2));
         if (!result.ok) process.exitCode = EXIT.invalidData;
         return;

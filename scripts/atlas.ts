@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { atlasFixturePaths, loadAtlasSessions } from "../src/atlas/load";
 import { parseConsent, runAtlas } from "../src/atlas/pipeline";
-import { checkAtlasRedaction } from "../src/atlas/redaction";
+import { verifyAtlasOutput } from "../src/atlas/redaction";
 import type { AtlasCorpusKind } from "../src/atlas/types";
 import { DEFAULT_PRICE_TABLE, parsePriceTable } from "../src/report/prices";
 import { readFile } from "node:fs/promises";
@@ -29,7 +29,7 @@ if (args.checkRedaction) {
     console.error("atlas --check-redaction requires --in <atlas-out-dir>");
     process.exit(2);
   }
-  const result = await checkAtlasRedaction(args.input);
+  const result = await verifyAtlasOutput(args.input);
   console.log(JSON.stringify({ command: "atlas", check_redaction: true, in: args.input, ...result }, null, 2));
   process.exit(result.ok ? 0 : 4);
 }

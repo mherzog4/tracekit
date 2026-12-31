@@ -1,4 +1,4 @@
-import { chmod, mkdir, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { invalidDataError, usageError } from "../cli/errors";
 import { writeFileAtomic } from "../io/atomic";
@@ -10,10 +10,22 @@ import { buildAtlasDataset } from "./dataset";
 import { applyExclusions, loadExclusionRules, reviewExclusions } from "./exclusions";
 import { buildAtlasMetrics, renderAtlasMarkdown } from "./metrics";
 import { checkAtlasRedaction } from "./redaction";
-import { stableStringify } from "./stable";
+import { sha256Hex, stableStringify } from "./stable";
 import type { AtlasConsent, AtlasRunOptions, AtlasRunResult } from "./types";
 
 const CONSENT_VALUES = new Set<AtlasConsent>(["personal", "permitted"]);
+const GENERATED_ARTIFACTS = [
+  "metrics.json",
+  "report.md",
+  "metrics-by-harness.csv",
+  "metrics-by-failure-mode.csv",
+  "metrics-by-harness-mode.csv",
+  "sessions.csv",
+  "charts",
+  "hf-dataset",
+  "redaction-check.json",
+  "manifest.json",
+];
 
 export async function runAtlas(options: AtlasRunOptions): Promise<AtlasRunResult> {
   if (!CONSENT_VALUES.has(options.consent)) {
@@ -30,6 +42,7 @@ export async function runAtlas(options: AtlasRunOptions): Promise<AtlasRunResult
 
   await mkdir(options.outDir, { recursive: true, mode: 0o700 });
   await chmod(options.outDir, 0o700).catch(() => undefined);
+  await invalidateGeneratedArtifacts(options.outDir);
 
   const rules = await loadExclusionRules({
     exclusions: options.exclusions,
@@ -41,7 +54,8 @@ export async function runAtlas(options: AtlasRunOptions): Promise<AtlasRunResult
     corpusKind: options.corpusKind,
     accepted,
   });
-  await writePrivate(join(options.outDir, "exclusions-review.json"), stableStringify(review));
+  const reviewText = stableStringify(review);
+  await writePrivate(join(options.outDir, "exclusions-review.json"), reviewText);
 
   if (!accepted) {
     return {
@@ -84,79 +98,87 @@ export async function runAtlas(options: AtlasRunOptions): Promise<AtlasRunResult
     ...Object.fromEntries(Object.entries(dataset).map(([name, body]) => [`hf-dataset/${name}`, body])),
   };
 
-  const staging = join(options.outDir, ".staging");
-  await rm(staging, { recursive: true, force: true });
-  await mkdir(staging, { recursive: true, mode: 0o700 });
-  for (const [rel, body] of Object.entries(publicFiles).sort(([a], [b]) => a.localeCompare(b))) {
-    await writePrivate(join(staging, rel), body);
-  }
+  const staging = await mkdtemp(join(options.outDir, ".atlas-staging-"));
+  await chmod(staging, 0o700).catch(() => undefined);
+  try {
+    for (const [rel, body] of Object.entries(publicFiles).sort(([a], [b]) => a.localeCompare(b))) {
+      await writePrivate(join(staging, rel), body);
+    }
 
-  const check = await checkAtlasRedaction(staging);
-  if (!check.ok) {
-    await rm(staging, { recursive: true, force: true });
+    const check = await checkAtlasRedaction(staging);
+    if (!check.ok) {
+      await writePrivate(
+        join(options.outDir, "redaction-check.json"),
+        stableStringify({
+          ok: false,
+          command: "atlas",
+          check_redaction: true,
+          finding_count: check.finding_count,
+          findings: check.findings,
+        }),
+      );
+      throw invalidDataError("atlas generation failed closed: residual sensitive data remained after redaction", {
+        finding_count: check.finding_count,
+        findings: check.findings,
+      });
+    }
+
+    const written = ["exclusions-review.json"];
+    for (const rel of Object.keys(publicFiles).sort()) {
+      await writePrivate(join(options.outDir, rel), publicFiles[rel]!);
+      written.push(rel);
+    }
     await writePrivate(
       join(options.outDir, "redaction-check.json"),
       stableStringify({
-        ok: false,
+        ok: true,
         command: "atlas",
         check_redaction: true,
-        finding_count: check.finding_count,
-        findings: check.findings,
+        checked_files: check.checked_files,
+        finding_count: 0,
+        findings: [],
       }),
     );
-    throw invalidDataError("atlas generation failed closed: residual sensitive data remained after redaction", {
-      finding_count: check.finding_count,
-      findings: check.findings,
-    });
-  }
+    written.push("redaction-check.json");
+    await writePrivate(
+      join(options.outDir, "manifest.json"),
+      stableStringify({
+        schema_version: metrics.schema_version,
+        corpus_sha256: metrics.corpus.sha256,
+        review_sha256: sha256Hex(reviewText),
+        files: written.slice().sort(),
+        published: false,
+        publish_opt_in_required: true,
+      }),
+    );
+    written.push("manifest.json");
 
-  const written = ["exclusions-review.json"];
-  for (const rel of Object.keys(publicFiles).sort()) {
-    await writePrivate(join(options.outDir, rel), publicFiles[rel]!);
-    written.push(rel);
-  }
-  await writePrivate(
-    join(options.outDir, "redaction-check.json"),
-    stableStringify({
+    return {
       ok: true,
       command: "atlas",
-      check_redaction: true,
-      checked_files: check.checked_files,
-      finding_count: 0,
-      findings: [],
-    }),
-  );
-  written.push("redaction-check.json");
-  await writePrivate(
-    join(options.outDir, "manifest.json"),
-    stableStringify({
-      schema_version: metrics.schema_version,
+      out: options.outDir,
+      review_only: false,
       corpus_sha256: metrics.corpus.sha256,
-      files: written.slice().sort(),
+      included_session_count: included.length,
+      excluded_session_count: review.excluded_count,
+      files: written.sort(),
+      redaction: { ok: true, checked_files: check.checked_files },
       published: false,
-      publish_opt_in_required: true,
-    }),
-  );
-  written.push("manifest.json");
-  await rm(staging, { recursive: true, force: true });
-
-  return {
-    ok: true,
-    command: "atlas",
-    out: options.outDir,
-    review_only: false,
-    corpus_sha256: metrics.corpus.sha256,
-    included_session_count: included.length,
-    excluded_session_count: review.excluded_count,
-    files: written.sort(),
-    redaction: { ok: true, checked_files: check.checked_files },
-    published: false,
-  };
+    };
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
 }
 
 export function parseConsent(value: string): AtlasConsent {
   if (value === "personal" || value === "permitted") return value;
   throw usageError("--consent must be personal or permitted");
+}
+
+async function invalidateGeneratedArtifacts(outDir: string): Promise<void> {
+  for (const name of GENERATED_ARTIFACTS) {
+    await rm(join(outDir, name), { recursive: true, force: true });
+  }
 }
 
 async function writePrivate(path: string, body: string): Promise<void> {

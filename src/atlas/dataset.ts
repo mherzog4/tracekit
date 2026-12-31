@@ -1,5 +1,7 @@
+import { TRACEKIT_FAILURES_NAMESPACE_ALIASES } from "../atif/constants";
 import { sessionsToAtifJsonl } from "../atif/document";
 import { applyAtifPreviews } from "../atif/preview";
+import { attachPreserve, getPreserve } from "../atif/preserve";
 import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
 import type { NormalizedSession } from "../model/types";
@@ -56,7 +58,7 @@ export function buildAtlasDataset(sessions: NormalizedSession[], metrics: AtlasM
   findingRows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
 
   const rawAtif = sessionsToAtifJsonl(
-    sessions.map((session) => ({ session, findings: runDetectors(session) })),
+    sessions.map((session) => ({ session: sessionForAtlasExport(session), findings: runDetectors(session) })),
     ATLAS_FIXED_CREATE_TIME,
   );
   const redactedAtif = redactJsonl(rawAtif).text;
@@ -89,6 +91,26 @@ export function buildAtlasDataset(sessions: NormalizedSession[], metrics: AtlasM
     assertRedactedText(path, text);
   }
   return files;
+}
+
+function sessionForAtlasExport(session: NormalizedSession): NormalizedSession {
+  const preserve = getPreserve(session);
+  if (!preserve) return session;
+  const clone: NormalizedSession = { ...session, trajectories: session.trajectories };
+  attachPreserve(clone, {
+    ...preserve,
+    extensions: preserve.extensions.filter((extension) => !isFailureExtension(extension)),
+  });
+  return clone;
+}
+
+function isFailureExtension(extension: Record<string, unknown>): boolean {
+  const nested = extension["extension"];
+  const namespace =
+    nested && typeof nested === "object" && nested !== null && "namespace" in nested
+      ? String((nested as { namespace?: unknown }).namespace ?? "")
+      : String(extension["namespace"] ?? "");
+  return (TRACEKIT_FAILURES_NAMESPACE_ALIASES as readonly string[]).includes(namespace);
 }
 
 function renderDatasetCard(metrics: AtlasMetrics, sessionCount: number, findingCount: number): string {

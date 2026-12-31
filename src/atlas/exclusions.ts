@@ -122,6 +122,6 @@ function toRule(raw: string): ExclusionRule {
 
 function normalizePath(value: string): string {
   const expanded = value.startsWith("~/") ? `${homedir()}${value.slice(1)}` : value === "~" ? homedir() : value;
-  const resolved = isAbsolute(expanded) ? resolve(expanded) : expanded.replace(/\\/g, "/");
+  const resolved = resolve(expanded);
   return resolved.replace(/\\/g, "/").replace(/\/+$/, "");
 }
