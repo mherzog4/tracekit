@@ -1,0 +1,7 @@
+# One directory or project name per line. Blank lines and # comments are ignored.
+# Directories match the session cwd or source path prefix.
+# Bare names match a path segment, such as a project directory.
+
+# /home/you/work/client-secret
+# client-secret
+# ~/src/unpermitted-contract
