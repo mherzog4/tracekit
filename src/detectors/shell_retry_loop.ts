@@ -1,46 +1,82 @@
-import { findingId, isShellAction, normalizeCommand } from "../model/helpers";
+import { findingId } from "../model/helpers";
 import type { Detector, Finding, NormalizedSession } from "../model/types";
+import {
+  actionFailed,
+  commandOf,
+  commandsSimilar,
+  isEditAction,
+  isShellAction,
+  normalizeClusterKey,
+  normalizeCommand,
+  SHELL_RETRY_MIN_REPEATS,
+} from "./pure";
+
+interface RetryRun {
+  representative: string;
+  commands: string[];
+  stepIds: number[];
+  actionIds: string[];
+}
 
 export function detectShellRetryLoop(session: NormalizedSession): Finding[] {
   const findings: Finding[] = [];
   for (const trajectory of session.trajectories) {
-    const runs: Array<{ command: string; stepIds: number[]; actionIds: string[]; errors: number }> = [];
+    let run: RetryRun | undefined;
+    const flush = () => {
+      if (!run || run.stepIds.length < SHELL_RETRY_MIN_REPEATS) {
+        run = undefined;
+        return;
+      }
+      const clusterKey = normalizeClusterKey(run.representative);
+      findings.push({
+        id: findingId("shell_retry_loop", trajectory.trajectoryId, run.stepIds, clusterKey),
+        detector: "shell_retry_loop",
+        severity: run.stepIds.length >= 5 ? "high" : "medium",
+        sessionId: session.sessionId,
+        trajectoryId: trajectory.trajectoryId,
+        stepIds: [...run.stepIds],
+        actionIds: [...run.actionIds],
+        evidence: `Failed shell command repeated ${run.stepIds.length} times without an intervening write: ${run.representative}`,
+        clusterKey,
+        details: {
+          repeats: run.stepIds.length,
+          representative: run.representative,
+          commands: run.commands,
+        },
+      });
+      run = undefined;
+    };
+
     for (const step of trajectory.steps) {
       for (const action of step.actions) {
-        if (!isShellAction(action) || !action.command) continue;
-        const command = normalizeCommand(action.command);
-        const last = runs[runs.length - 1];
-        if (last && last.command === command) {
-          last.stepIds.push(step.stepId);
-          last.actionIds.push(action.actionId);
-          if (action.errored || (action.exitCode !== undefined && action.exitCode !== 0)) {
-            last.errors += 1;
-          }
+        if (isEditAction(action)) {
+          flush();
+          continue;
+        }
+        if (!isShellAction(action)) continue;
+        const command = commandOf(action);
+        if (!command) continue;
+        if (!actionFailed(action)) {
+          flush();
+          continue;
+        }
+        const normalized = normalizeCommand(command);
+        if (run && commandsSimilar(run.representative, normalized)) {
+          run.commands.push(normalized);
+          run.stepIds.push(step.stepId);
+          run.actionIds.push(action.actionId);
         } else {
-          runs.push({
-            command,
+          flush();
+          run = {
+            representative: normalized,
+            commands: [normalized],
             stepIds: [step.stepId],
             actionIds: [action.actionId],
-            errors: action.errored || (action.exitCode !== undefined && action.exitCode !== 0) ? 1 : 0,
-          });
+          };
         }
       }
     }
-    for (const run of runs) {
-      if (run.stepIds.length < 3) continue;
-      findings.push({
-        id: findingId("shell_retry_loop", trajectory.trajectoryId, run.stepIds, run.command),
-        detector: "shell_retry_loop",
-        severity: run.errors >= 2 ? "high" : "medium",
-        sessionId: session.sessionId,
-        trajectoryId: trajectory.trajectoryId,
-        stepIds: run.stepIds,
-        actionIds: run.actionIds,
-        evidence: `Shell command repeated ${run.stepIds.length} times: ${run.command}`,
-        clusterKey: run.command,
-        details: { repeats: run.stepIds.length, errors: run.errors },
-      });
-    }
+    flush();
   }
   return findings;
 }

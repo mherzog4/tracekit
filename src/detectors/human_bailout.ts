@@ -1,8 +1,14 @@
 import { findingId } from "../model/helpers";
 import type { Detector, Finding, NormalizedSession } from "../model/types";
 
-const BAILOUT =
-  /\b(stop|cancel|abort|never ?mind|forget it|give up|ctrl-?c|interrupt(?:ed)?|that's enough|quit)\b/i;
+const EXPLICIT_ABORT =
+  /^(?:please\s+)?(?:stop|abort|cancel|quit)(?:\s+(?:it|this|now|please))?[.!?]*$/i;
+const BAILOUT_PHRASE =
+  /\b(?:never ?mind|forget it|give up|i give up|that's enough|this is going nowhere|stop wasting|please stop|abort the (?:run|session|task)|cancel the (?:run|session|task)|interrupt(?:ed)? the (?:run|session))\b/i;
+const INSTRUCTIONAL_STOP =
+  /\b(?:don't|do not|never)\s+stop\b|\b(?:stop|cancel|abort)\s+(?:the\s+)?(?:server|process|container|service|watcher|compose|docker|job|worker|build)\b/i;
+const NEW_TASK =
+  /\b(?:instead|try|fix|add|implement|write|run|please (?:fix|add|update)|continue|keep going)\b/i;
 
 export function detectHumanBailout(session: NormalizedSession): Finding[] {
   const findings: Finding[] = [];
@@ -23,7 +29,7 @@ export function detectHumanBailout(session: NormalizedSession): Finding[] {
     }
     const userSteps = trajectory.steps.filter((step) => step.source === "user");
     const lastUser = userSteps[userSteps.length - 1];
-    if (lastUser && BAILOUT.test(lastUser.text)) {
+    if (lastUser && isBailoutMessage(lastUser.text)) {
       findings.push({
         id: findingId("human_bailout", trajectory.trajectoryId, [lastUser.stepId], "user-bailout"),
         detector: "human_bailout",
@@ -37,6 +43,19 @@ export function detectHumanBailout(session: NormalizedSession): Finding[] {
     }
   }
   return findings;
+}
+
+export function isBailoutMessage(text: string): boolean {
+  const trimmed = text.replace(/\s+/g, " ").trim();
+  if (!trimmed) return false;
+  if (INSTRUCTIONAL_STOP.test(trimmed)) return false;
+  if (EXPLICIT_ABORT.test(trimmed)) return true;
+  if (BAILOUT_PHRASE.test(trimmed)) {
+    const words = trimmed.split(" ").length;
+    if (words > 24 && NEW_TASK.test(trimmed)) return false;
+    return true;
+  }
+  return false;
 }
 
 export const humanBailoutDetector: Detector = {

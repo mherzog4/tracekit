@@ -103,8 +103,10 @@ export function isEditAction(action: NormalizedAction): boolean {
 }
 
 export function isVerificationCommand(command: string): boolean {
-  return /\b(test|pytest|lint|typecheck|tsc|eslint|ruff|mypy|cargo test|go test|npm test|bun test|pnpm test|yarn test|vitest|jest)\b/i.test(
-    command,
+  const normalized = command.replace(/\s+/g, " ").trim();
+  if (!normalized) return false;
+  return /(?:^|[;&|]\s*|\s)(?:(?:npx|pnpm|yarn|bunx|uvx)\s+)?(?:pytest|py\.test|vitest|jest|mocha|eslint|ruff|mypy|pyright|biome(?:\s+check)?|tsc|typecheck|cargo\s+test|go\s+test|mvn\s+test|gradle(?:w)?\s+test|npm\s+test|pnpm\s+test|yarn\s+test|bun\s+test|python(?:3)?\s+-m\s+pytest|make\s+test|just\s+test)(?:\s|$)/i.test(
+    normalized,
   );
 }
 
