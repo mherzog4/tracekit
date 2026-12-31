@@ -8,7 +8,7 @@ export { sessionsFromAtifJsonl } from "./atif/from-atif";
 export { validateAtifJsonl } from "./atif/validator";
 export { DETECTORS, runDetectors } from "./detectors/index";
 export { clusterFindings } from "./cluster/cluster";
-export { redactText, redactJsonl } from "./redact/redact";
+export { redactText, redactJsonl, redactValue, scanJsonl, scanText, scanValue, summarizeHits } from "./redact/redact";
 export { buildReport, renderMarkdown } from "./report/report";
 export { sessionsToEvalJsonl } from "./export/evals";
 export type * from "./model/types";
