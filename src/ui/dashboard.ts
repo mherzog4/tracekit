@@ -14,6 +14,7 @@ export interface ClusterWaste {
 }
 
 export interface RankedCluster extends FailureCluster {
+  dashboardId: string;
   rank: number;
   waste: ClusterWaste;
 }
@@ -73,6 +74,7 @@ export function rankClusters(
     const waste = buildWasteReport(sessions, cluster.findings, table);
     return {
       ...cluster,
+      dashboardId: "",
       rank: 0,
       waste: {
         wasted_tokens: waste.totals.wasted_tokens,
@@ -87,7 +89,7 @@ export function rankClusters(
       b.waste.cost.known_usd - a.waste.cost.known_usd ||
       a.clusterId.localeCompare(b.clusterId),
   );
-  return ranked.map((cluster, index) => ({ ...cluster, rank: index + 1 }));
+  return ranked.map((cluster, index) => ({ ...cluster, dashboardId: `c${index + 1}`, rank: index + 1 }));
 }
 
 export function clusterDetail(
@@ -102,7 +104,7 @@ export function clusterDetail(
 }
 
 export function findCluster(snapshot: DashboardSnapshot, clusterId: string): RankedCluster | undefined {
-  return snapshot.clusters.find((cluster) => cluster.clusterId === clusterId);
+  return snapshot.clusters.find((cluster) => cluster.dashboardId === clusterId || cluster.clusterId === clusterId);
 }
 
 export function clusterDiffs(sessions: NormalizedSession[], cluster: FailureCluster): TextDiff[] {
@@ -124,14 +126,14 @@ export function clusterDiffs(sessions: NormalizedSession[], cluster: FailureClus
         if (command && isShellAction(action)) commands.push({ step, action, command });
       }
     }
-    for (let i = 0; i < edits.length; i += 1) {
-      const current = edits[i]!;
+    const knownByPath = new Map<string, string>();
+    for (const current of edits) {
       const payload = editPayload(current.action);
-      const previous = i > 0 ? editPayload(edits[i - 1]!.action) : undefined;
-      const before = payload.before ?? previous?.after ?? "";
-      const after = payload.after ?? "";
-      if (!before && !after) continue;
       const path = pathOf(current.action) ?? cluster.clusterKey;
+      const before = payload.before ?? knownByPath.get(path) ?? "";
+      const after = payload.after ?? "";
+      if (payload.after !== undefined) knownByPath.set(path, payload.after);
+      if (!before && !after) continue;
       diffs.push({
         path,
         kind: "edit",

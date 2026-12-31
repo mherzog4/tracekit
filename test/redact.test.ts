@@ -335,6 +335,18 @@ describe("redactor", () => {
     expect(redacted).toEqual({ constructor: "Widget", toString: "label" });
   });
 
+  test("redacts dotenv values inside dashboard diff fields", () => {
+    const redacted = redactValue({
+      path: ".env",
+      before: "HOST=db.internal\nPORT=5432\n",
+      after: "HOST=db.internal\nPORT=5433\n",
+      unified: "--- a/.env\n+++ b/.env\n@@ -1,2 +1,2 @@\n HOST=db.internal\n-PORT=5432\n+PORT=5433\n",
+    });
+    expect(JSON.stringify(redacted)).not.toContain("db.internal");
+    expect(JSON.stringify(redacted)).not.toContain("5432");
+    expect(JSON.stringify(redacted)).not.toContain("5433");
+  });
+
   test("redacts dotenv values read through shell commands", () => {
     const redacted = redactValue({
       name: "Bash",

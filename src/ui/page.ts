@@ -109,20 +109,27 @@ export function renderDashboardPage(): string {
   </main>
   <script>
     const state = { clusters: [], selected: null, checked: new Set() };
+    const token = new URLSearchParams(location.search).get("token") || "";
 
     function $(id) { return document.getElementById(id); }
+
+    function api(path) {
+      const url = new URL(path, location.origin);
+      if (token) url.searchParams.set("token", token);
+      return url;
+    }
 
     function money(value) {
       return "$" + Number(value || 0).toFixed(4);
     }
 
     async function loadClusters() {
-      const response = await fetch("/api/clusters");
+      const response = await fetch(api("/api/clusters"));
       const data = await response.json();
       state.clusters = data.clusters || [];
       $("summary").textContent = data.cluster_count + " clusters · " + data.finding_count + " findings · redacted=" + data.redacted;
       renderList();
-      if (state.clusters[0]) selectCluster(state.clusters[0].clusterId);
+      if (state.clusters[0]) selectCluster(state.clusters[0].dashboardId);
     }
 
     function renderList() {
@@ -134,17 +141,17 @@ export function renderDashboardPage(): string {
       }
       for (const cluster of state.clusters) {
         const button = document.createElement("button");
-        button.className = "cluster" + (state.selected === cluster.clusterId ? " active" : "");
+        button.className = "cluster" + (state.selected === cluster.dashboardId ? " active" : "");
         button.type = "button";
         const pick = document.createElement("label");
         pick.className = "pick";
         const box = document.createElement("input");
         box.type = "checkbox";
-        box.checked = state.checked.has(cluster.clusterId);
+        box.checked = state.checked.has(cluster.dashboardId);
         box.addEventListener("click", (event) => event.stopPropagation());
         box.addEventListener("change", () => {
-          if (box.checked) state.checked.add(cluster.clusterId);
-          else state.checked.delete(cluster.clusterId);
+          if (box.checked) state.checked.add(cluster.dashboardId);
+          else state.checked.delete(cluster.dashboardId);
         });
         const body = document.createElement("div");
         body.innerHTML = "<strong>" + escapeHtml(cluster.detector) + "</strong>"
@@ -156,7 +163,7 @@ export function renderDashboardPage(): string {
           + "<div class='meta'>" + escapeHtml(cluster.clusterKey) + "</div>";
         pick.append(box, body);
         button.append(pick);
-        button.addEventListener("click", () => selectCluster(cluster.clusterId));
+        button.addEventListener("click", () => selectCluster(cluster.dashboardId));
         root.append(button);
       }
     }
@@ -167,8 +174,8 @@ export function renderDashboardPage(): string {
       const detail = $("detail");
       detail.innerHTML = '<div class="empty">Loading cluster…</div>';
       const [clusterRes, diffRes] = await Promise.all([
-        fetch("/api/cluster?id=" + encodeURIComponent(clusterId)),
-        fetch("/api/cluster/diffs?id=" + encodeURIComponent(clusterId)),
+        fetch(api("/api/cluster?id=" + encodeURIComponent(clusterId))),
+        fetch(api("/api/cluster/diffs?id=" + encodeURIComponent(clusterId))),
       ]);
       const cluster = await clusterRes.json();
       const diffs = await diffRes.json();
@@ -206,7 +213,7 @@ export function renderDashboardPage(): string {
 
     async function exportSelected() {
       const ids = state.checked.size > 0 ? [...state.checked] : (state.selected ? [state.selected] : []);
-      const response = await fetch("/api/export", {
+      const response = await fetch(api("/api/export"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ cluster_ids: ids }),

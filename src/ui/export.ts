@@ -23,9 +23,9 @@ export function exportClustersAsEvalCases(
   const findingIds = new Set(clusters.flatMap((cluster) => cluster.findings.map((finding) => finding.id)));
   const sessionIds = new Set(clusters.flatMap((cluster) => cluster.sessionIds));
   const scoped = sessions.filter((session) => sessionIds.has(session.sessionId));
-  const cases = sessionsToEvalCases(scoped, (session) =>
-    findingsFor(session).filter((finding) => findingIds.has(finding.id)),
-  ).filter((row) => row.kind === "failure");
+  const cases = sessionsToEvalCases(scoped, findingsFor, (finding) => findingIds.has(finding.id)).filter(
+    (row) => row.kind === "failure",
+  );
   let jsonl = toJsonl(cases);
   const redact = options.redact !== false;
   if (redact) jsonl = redactJsonl(jsonl).text;

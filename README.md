@@ -241,7 +241,7 @@ Ingest stores original, unredacted sessions in `.tracekit/` with private file pe
 - **Harness adapters** parse Claude Code, Codex CLI, pi, and opencode into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
 - **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
-- **`tracekit ui`** is optional and lazy-loaded. It binds to `127.0.0.1`, serves a self-contained page with no CDNs or third-party scripts, ranks failure clusters by frequency and wasted tokens or cost, shows diffs of failing or thrashing edits, and can export selected clusters as redacted `tracekit.eval.v1` cases. It is not a session viewer. Adapters, reports, and exports work without it.
+- **`tracekit ui`** is optional and lazy-loaded. It binds to `127.0.0.1`, prints a local URL that includes a one-time access token, serves a self-contained page with no CDNs or third-party scripts, ranks failure clusters by frequency and wasted tokens or cost, shows diffs of failing or thrashing edits, and can export selected clusters as redacted `tracekit.eval.v1` cases. It is not a session viewer. Adapters, reports, and exports work without it.
 
 ## Ingest scale benchmark
 

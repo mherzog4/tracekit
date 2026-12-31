@@ -10,10 +10,16 @@ import { unifiedDiff } from "../src/ui/diff";
 import { buildDashboard, clusterDetail, clusterDiffs } from "../src/ui/dashboard";
 import { exportClustersAsEvalCases } from "../src/ui/export";
 import { renderDashboardPage } from "../src/ui/page";
-import { assertLoopbackHost, startUiFromInput, startUiServer } from "../src/ui/server";
-import { FIXTURES } from "./helpers";
+import { assertLoopbackHost, startUiFromInput, startUiServer, type StartedUiServer } from "../src/ui/server";
+import { action, FIXTURES, makeSession, step } from "./helpers";
 
 const SECRET = ["sk", "abcdefghijklmnopqrstuvwxyz"].join("-");
+
+function authed(server: Pick<StartedUiServer, "url" | "token">, path: string): string {
+  const url = new URL(path, server.url);
+  url.searchParams.set("token", server.token);
+  return url.toString();
+}
 
 async function runCli(
   args: string[],
@@ -90,7 +96,8 @@ describe("failure-cluster dashboard", () => {
     expect(html).toContain("Not a session viewer");
     expect(html).not.toMatch(/https?:\/\//i);
     expect(html).not.toMatch(/cdn\.|fonts\.google|unpkg|jsdelivr/i);
-    expect(html).toContain('fetch("/api/clusters")');
+    expect(html).toContain('api("/api/clusters")');
+    expect(html).toContain("dashboardId");
   });
 
   test("refuses non-loopback bind addresses", () => {
@@ -110,39 +117,43 @@ describe("failure-cluster dashboard", () => {
       expect(server.host).toBe("127.0.0.1");
       expect(server.url.startsWith("http://127.0.0.1:")).toBe(true);
 
+      const denied = await fetch(`${server.origin}/api/health`);
+      expect(denied.status).toBe(401);
+
       const page = await fetch(server.url);
       const html = await page.text();
       expect(page.status).toBe(200);
       expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
       expect(html).not.toMatch(/https?:\/\//i);
 
-      const health = await fetch(`${server.url}/api/health`).then((response) => response.json());
+      const health = await fetch(authed(server, "/api/health")).then((response) => response.json());
       expect(health.bind).toBe("127.0.0.1");
       expect(health.external_requests).toBe(false);
       expect(health.redacted).toBe(true);
 
-      const clusters = await fetch(`${server.url}/api/clusters`).then((response) => response.json());
+      const clusters = await fetch(authed(server, "/api/clusters")).then((response) => response.json());
       expect(clusters.cluster_count).toBeGreaterThanOrEqual(2);
       expect(JSON.stringify(clusters)).not.toContain(SECRET);
       expect(JSON.stringify(clusters)).not.toContain("/home/alice/");
       const thrash = clusters.clusters.find((cluster: { detector: string }) => cluster.detector === "edit_thrash");
       expect(thrash).toBeDefined();
+      expect(thrash.dashboardId).toMatch(/^c\d+$/);
 
-      const diffs = await fetch(`${server.url}/api/cluster/diffs?id=${encodeURIComponent(thrash.clusterId)}`).then(
+      const diffs = await fetch(authed(server, `/api/cluster/diffs?id=${encodeURIComponent(thrash.dashboardId)}`)).then(
         (response) => response.json(),
       );
       expect(diffs.diffs.length).toBeGreaterThan(0);
       expect(diffs.diffs.some((diff: { unified: string }) => diff.unified.includes("timeout"))).toBe(true);
 
-      const detail = await fetch(`${server.url}/api/cluster?id=${encodeURIComponent(thrash.clusterId)}`).then((response) =>
-        response.json(),
+      const detail = await fetch(authed(server, `/api/cluster?id=${encodeURIComponent(thrash.dashboardId)}`)).then(
+        (response) => response.json(),
       );
       expect(detail.explain_steps.length).toBeGreaterThan(0);
 
-      const exported = await fetch(`${server.url}/api/export`, {
+      const exported = await fetch(authed(server, "/api/export"), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cluster_ids: [thrash.clusterId] }),
+        body: JSON.stringify({ cluster_ids: [thrash.dashboardId] }),
       }).then((response) => response.json());
       expect(exported.schema_version).toBe("tracekit.eval.v1");
       expect(exported.redacted).toBe(true);
@@ -183,7 +194,7 @@ describe("failure-cluster dashboard", () => {
     });
     try {
       expect(started.host).toBe("127.0.0.1");
-      const clusters = await fetch(`${started.url}/api/clusters`).then((response) => response.json());
+      const clusters = await fetch(authed(started, "/api/clusters")).then((response) => response.json());
       expect(clusters.clusters.some((cluster: { detector: string }) => cluster.detector === "edit_thrash")).toBe(true);
     } finally {
       await started.close();
@@ -232,11 +243,189 @@ describe("failure-cluster dashboard", () => {
       expect(info.host).toBe("127.0.0.1");
       expect(info.redacted).toBe(true);
       expect(info.url?.startsWith("http://127.0.0.1:")).toBe(true);
-      const health = await fetch(`${info.url}/api/health`).then((response) => response.json());
+      expect(info.url).toContain("token=");
+      const health = await fetch(authed({ url: info.url!, token: new URL(info.url!).searchParams.get("token") ?? "" }, "/api/health")).then(
+        (response) => response.json(),
+      );
       expect(health.bind).toBe("127.0.0.1");
     } finally {
       proc.kill();
       await proc.exited;
     }
   }, 20000);
+
+  test("redacted cluster navigation uses opaque dashboard ids", async () => {
+    const session = makeSession({
+      sessionId: "sess-home",
+      sourcePath: "memory",
+      steps: [
+        step(1, "user", "run tests in /home/alice/project"),
+        step(2, "agent", "retry", [
+          action("a1", "Bash", { command: "pytest /home/alice/project/test_auth.py" }, { errored: true, canonicalType: "shell_command" }),
+        ]),
+        step(3, "agent", "retry", [
+          action("a2", "Bash", { command: "pytest /home/alice/project/test_auth.py" }, { errored: true, canonicalType: "shell_command" }),
+        ]),
+        step(4, "agent", "retry", [
+          action("a3", "Bash", { command: "pytest /home/alice/project/test_auth.py" }, { errored: true, canonicalType: "shell_command" }),
+        ]),
+      ],
+    });
+    const server = await startUiServer({ sessions: [session], findingsFor: runDetectors, port: 0 });
+    try {
+      const clusters = await fetch(authed(server, "/api/clusters")).then((response) => response.json());
+      const retry = clusters.clusters.find((cluster: { detector: string }) => cluster.detector === "shell_retry_loop");
+      expect(retry).toBeDefined();
+      expect(retry.clusterId).toContain("[REDACTED_USER]");
+      expect(retry.clusterId).not.toContain("/home/alice/");
+      const detail = await fetch(authed(server, `/api/cluster?id=${encodeURIComponent(retry.dashboardId)}`));
+      expect(detail.status).toBe(200);
+      const broken = await fetch(authed(server, `/api/cluster?id=${encodeURIComponent(retry.clusterId)}`));
+      expect(broken.status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("edit diffs keep baselines on the same path", () => {
+    const session = makeSession({
+      sourcePath: "memory",
+      steps: [
+        step(1, "user", "write files"),
+        step(2, "agent", "write a", [
+          action("w1", "Write", { path: "a.ts", content: "alpha\n" }, { canonicalType: "file_write" }),
+        ]),
+        step(3, "agent", "write b", [
+          action("w2", "Write", { path: "b.ts", content: "beta\n" }, { canonicalType: "file_write" }),
+        ]),
+      ],
+    });
+    const snapshot = buildDashboard([session], runDetectors);
+    const skip = snapshot.clusters.find((cluster) => cluster.detector === "verification_skip");
+    expect(skip).toBeDefined();
+    const diffs = clusterDiffs([session], skip!);
+    const second = diffs.find((diff) => diff.path === "b.ts");
+    expect(second?.unified).toContain("+beta");
+    expect(second?.unified).not.toContain("-alpha");
+  });
+
+  test("redacted .env diffs hide assignment values", async () => {
+    const session = makeSession({
+      sourcePath: "memory",
+      steps: [
+        step(1, "user", "update env"),
+        step(2, "agent", "edit", [
+          action(
+            "e1",
+            "Edit",
+            { path: ".env", old_string: "HOST=db.internal\nPORT=5432\n", new_string: "HOST=db.internal\nPORT=5433\n" },
+            { canonicalType: "file_write" },
+          ),
+        ]),
+        step(3, "agent", "edit", [
+          action(
+            "e2",
+            "Edit",
+            { path: ".env", old_string: "HOST=db.internal\nPORT=5433\n", new_string: "HOST=db.internal\nPORT=5432\n" },
+            { canonicalType: "file_write" },
+          ),
+        ]),
+        step(4, "agent", "edit", [
+          action(
+            "e3",
+            "Edit",
+            { path: ".env", old_string: "HOST=db.internal\nPORT=5432\n", new_string: "HOST=db.internal\nPORT=5433\n" },
+            { canonicalType: "file_write" },
+          ),
+        ]),
+      ],
+    });
+    const server = await startUiServer({ sessions: [session], findingsFor: runDetectors, port: 0 });
+    try {
+      const clusters = await fetch(authed(server, "/api/clusters")).then((response) => response.json());
+      const cluster = clusters.clusters[0];
+      expect(cluster).toBeDefined();
+      const diffs = await fetch(authed(server, `/api/cluster/diffs?id=${encodeURIComponent(cluster.dashboardId)}`)).then(
+        (response) => response.json(),
+      );
+      expect(JSON.stringify(diffs)).not.toContain("db.internal");
+      expect(JSON.stringify(diffs)).not.toContain("5432");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("cluster eval export keeps unselected sibling failures out of recovery checks", () => {
+    const session = makeSession({
+      sessionId: "sess-fork",
+      sourcePath: "memory",
+      trajectories: [
+        {
+          trajectoryId: "traj-fail",
+          sessionId: "sess-fork",
+          harness: "claude-code",
+          status: "completed",
+          sourcePath: "memory",
+          steps: [
+            step(1, "user", "write greeting"),
+            step(2, "agent", "edit", [
+              action("e1", "Edit", { path: "greeting.txt", old_string: "hello", new_string: "hola" }, { canonicalType: "file_write" }),
+            ]),
+            step(3, "agent", "edit", [
+              action("e2", "Edit", { path: "greeting.txt", old_string: "hola", new_string: "hallo" }, { canonicalType: "file_write" }),
+            ]),
+            step(4, "agent", "edit", [
+              action("e3", "Edit", { path: "greeting.txt", old_string: "hallo", new_string: "hello" }, { canonicalType: "file_write" }),
+            ]),
+          ],
+        },
+        {
+          trajectoryId: "traj-sibling",
+          sessionId: "sess-fork",
+          harness: "claude-code",
+          status: "completed",
+          sourcePath: "memory",
+          parentTrajectoryId: "traj-fail",
+          parentReason: "fork",
+          steps: [
+            step(1, "user", "write greeting"),
+            step(2, "agent", "write", [
+              action("w1", "Write", { path: "secret.txt", content: "sibling-only\n" }, { canonicalType: "file_write" }),
+            ]),
+          ],
+        },
+      ],
+    });
+    const snapshot = buildDashboard([session], runDetectors);
+    const thrash = snapshot.clusters.filter((cluster) => cluster.detector === "edit_thrash");
+    expect(thrash.length).toBeGreaterThan(0);
+    const exported = exportClustersAsEvalCases([session], thrash, runDetectors, { redact: false });
+    expect(exported.jsonl).not.toContain("sibling-only");
+    expect(exported.cases.every((row) => row.failure?.detector === "edit_thrash")).toBe(true);
+  });
+
+  test("serves the dashboard on IPv6 loopback", async () => {
+    const session = await loadThrashSession();
+    let server: StartedUiServer;
+    try {
+      server = await startUiServer({
+        sessions: [session],
+        findingsFor: runDetectors,
+        host: "::1",
+        port: 0,
+      });
+    } catch (error) {
+      if (String(error).includes("EADDRNOTAVAIL") || String(error).includes("EAFNOSUPPORT")) return;
+      throw error;
+    }
+    try {
+      expect(server.host).toBe("::1");
+      expect(server.url.startsWith("http://[::1]:")).toBe(true);
+      const health = await fetch(authed(server, "/api/health")).then((response) => response.json());
+      expect(health.ok).toBe(true);
+      expect(health.bind).toBe("::1");
+    } finally {
+      await server.close();
+    }
+  });
 });

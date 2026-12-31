@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { loadTracekitInput } from "../cli/input";
@@ -28,6 +29,8 @@ export interface StartedUiServer {
   host: string;
   port: number;
   url: string;
+  origin: string;
+  token: string;
   redacted: boolean;
   close: () => Promise<void>;
 }
@@ -37,6 +40,7 @@ interface LoadedDashboard {
   findingsFor: (session: NormalizedSession) => Finding[];
   snapshot: DashboardSnapshot;
   redact: boolean;
+  token: string;
 }
 
 export function assertLoopbackHost(host: string): string {
@@ -96,10 +100,12 @@ export async function startUiServer(options: {
 async function listenDashboard(options: {
   host: string;
   port: number;
-  dashboard: LoadedDashboard;
+  dashboard: Omit<LoadedDashboard, "token">;
 }): Promise<StartedUiServer> {
+  const token = randomBytes(16).toString("hex");
+  const dashboard = { ...options.dashboard, token };
   const server = createServer((req, res) => {
-    void handleRequest(req, res, options.dashboard, options.host);
+    void handleRequest(req, res, dashboard, options.host);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -117,13 +123,21 @@ async function listenDashboard(options: {
     server.close();
     throw new Error(`UI server bound to unexpected address ${address.address}`);
   }
+  const origin = `http://${formatUrlHost(address.address)}:${address.port}`;
   return {
     host: address.address,
     port: address.port,
-    url: `http://${address.address}:${address.port}`,
-    redacted: options.dashboard.redact,
+    origin,
+    token,
+    url: `${origin}/?token=${token}`,
+    redacted: dashboard.redact,
     close: () => closeServer(server),
   };
+}
+
+export function formatUrlHost(host: string): string {
+  const bare = host.replace(/^\[|\]$/g, "");
+  return bare.includes(":") ? `[${bare}]` : bare;
 }
 
 async function handleRequest(
@@ -137,7 +151,11 @@ async function handleRequest(
       sendJson(res, 403, { error: "localhost requests only" });
       return;
     }
-    const url = new URL(req.url ?? "/", `http://${boundHost}`);
+    const url = new URL(req.url ?? "/", `http://${formatUrlHost(boundHost)}`);
+    if (!hasValidToken(req, url, dashboard.token)) {
+      sendJson(res, 401, { error: "dashboard token required" });
+      return;
+    }
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       sendHtml(res, renderDashboardPage());
       return;
@@ -215,10 +233,28 @@ function visible<T>(dashboard: LoadedDashboard, value: T): T {
   return dashboard.redact ? redactValue(value) : value;
 }
 
+function hasValidToken(req: IncomingMessage, url: URL, expected: string): boolean {
+  const header = req.headers["x-tracekit-token"];
+  const provided = (typeof header === "string" && header) || url.searchParams.get("token") || "";
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 function isAllowedHost(header: string | undefined, boundHost: string): boolean {
   if (!header) return false;
-  const hostname = header.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  const hostname = hostnameFromHeader(header);
   return hostname === boundHost || hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+}
+
+function hostnameFromHeader(header: string): string {
+  if (header.startsWith("[")) {
+    const end = header.indexOf("]");
+    return (end >= 0 ? header.slice(1, end) : header).toLowerCase();
+  }
+  const colon = header.lastIndexOf(":");
+  if (colon > -1 && header.indexOf(":") === colon) return header.slice(0, colon).toLowerCase();
+  return header.toLowerCase();
 }
 
 function sendHtml(res: ServerResponse, html: string): void {
@@ -272,6 +308,9 @@ function openBrowser(url: string): void {
   const args = platform === "win32" ? ["/c", "start", "", url] : [url];
   try {
     const child = spawn(command, args, { stdio: "ignore", detached: true });
+    child.on("error", () => {
+      // Browser launch is best-effort; the printed URL is enough.
+    });
     child.unref();
   } catch {
     // The printed URL is enough when a browser cannot be opened.
