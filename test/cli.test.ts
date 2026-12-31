@@ -32,6 +32,7 @@ describe("CLI", () => {
         join(FIXTURES, "pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl"),
         "--out",
         store,
+        "--verbose",
       ],
       work,
     );
