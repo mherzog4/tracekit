@@ -18,4 +18,5 @@ export { buildReport, renderMarkdown, renderTable, renderNdjson } from "./report
 export { DEFAULT_PRICE_TABLE, PRICE_TABLE_VERSION } from "./report/prices";
 export { WASTE_ATTRIBUTION } from "./report/waste";
 export { sessionsToEvalJsonl } from "./export/evals";
+export { runAtlas, loadAtlasSessions, checkAtlasRedaction, verifyAtlasOutput, buildAtlasMetrics } from "./atlas/index";
 export type * from "./model/types";
