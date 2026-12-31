@@ -22,6 +22,8 @@ If you ingested to another directory, delete that directory instead.
 
 `tracekit export`, `tracekit report`, and `tracekit hook` redact by default. Pass `--no-redact` only when you need the raw text and will handle it yourself.
 
+Default `tracekit report` makes no network calls. `tracekit report --name-clusters` is an explicit opt-in that sends redacted, size-limited cluster summaries to the model endpoint you configure (`--llm-provider`, `--llm-model`, `--llm-endpoint`). Full transcripts are not uploaded. `--no-redact` affects report output only; the naming pass still redacts what it sends. Cached names are stored locally (`<store>/llm-cluster-names.json` for a store directory).
+
 Redaction currently covers:
 
 - Provider tokens and keys, including JWTs, AWS (`AKIA` / `ASIA`), GitHub, Google, Hugging Face, npm, Stripe, OpenAI, and Slack

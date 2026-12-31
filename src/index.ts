@@ -1,6 +1,8 @@
 export { parseClaudeCodeSession } from "./adapters/claude-code";
 export { parseCodexSession } from "./adapters/codex-cli";
 export { parsePiSession } from "./adapters/pi";
+export { loadOpencodeSession, parseOpencodeLoaded } from "./adapters/opencode";
+export { HARNESS_NAMES } from "./adapters/registry";
 export { discoverSessions } from "./adapters/discover";
 export { loadDiscoveredSessions, loadDiscoveredSessionsDetailed, loadOne } from "./adapters/load";
 export { runIngest, runRebuildIndex, ingestOneSession } from "./ingest/pipeline";
@@ -18,6 +20,8 @@ export { DETECTORS, runDetectors } from "./detectors/index";
 export { clusterFindings } from "./cluster/cluster";
 export { redactText, redactJsonl, redactValue, scanJsonl, scanText, scanValue, summarizeHits } from "./redact/redact";
 export { buildReport, renderMarkdown, renderTable, renderNdjson } from "./report/report";
+export { nameReportClusters } from "./llm/name-clusters";
+export { createHttpLlmProvider, createStubLlmProvider } from "./llm/providers";
 export { DEFAULT_PRICE_TABLE, PRICE_TABLE_VERSION } from "./report/prices";
 export { WASTE_ATTRIBUTION } from "./report/waste";
 export { sessionsToEvalJsonl, sessionsToEvalCases } from "./export/evals";

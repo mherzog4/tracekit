@@ -1,0 +1,7 @@
+{
+  "id": "prt_oc_compact",
+  "sessionID": "ses_oc_json",
+  "messageID": "msg_oc_compact_user",
+  "type": "compaction",
+  "auto": true
+}

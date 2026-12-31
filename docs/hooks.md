@@ -25,12 +25,12 @@ tracekit hook uninstall --target all
 | Flag | Meaning |
 | --- | --- |
 | `--path` | Session JSONL file. Overrides a path from the hook payload |
-| `--harness` | `claude-code`, `codex-cli`, or `pi` |
+| `--harness` | `claude-code`, `codex-cli`, `pi`, or `opencode` |
 | `--session-id` | Resolve a local session when the payload has an id but no path |
 | `--out` | Store directory. Default `.tracekit` |
 | `--timeout-ms` | Time budget. Default `10000`. `0` fails open immediately |
 | `--feedback` / `--continue-on-failure` | Opt in to a continuation request when findings exist |
-| `--max-retries` | Maximum continuation requests per unchanged session fingerprint. Default `1` |
+| `--max-retries` | Maximum continuation requests per session. Default `1` |
 | `--no-redact` | Print the raw summary. Default output is redacted |
 | `--target` | Install/uninstall/print target: `claude-code`, `codex`, `pi`, `herdr`, or `all` |
 | `--scope` | `user` (default) or `project` |

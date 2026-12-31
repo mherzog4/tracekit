@@ -1,0 +1,7 @@
+{
+  "id": "prt_oc_child_text",
+  "sessionID": "ses_oc_child",
+  "messageID": "msg_oc_child_asst",
+  "type": "text",
+  "text": "Found tests/test_auth.py"
+}

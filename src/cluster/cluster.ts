@@ -10,6 +10,9 @@ export interface FailureCluster {
   sessionIds: string[];
   trajectoryIds: string[];
   findings: Finding[];
+  /** Present only after the opt-in `--name-clusters` pass. Never used for grouping. */
+  label?: string;
+  summary?: string;
 }
 
 const SEVERITY_RANK: Record<Severity, number> = {

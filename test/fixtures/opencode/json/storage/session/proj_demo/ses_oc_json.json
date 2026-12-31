@@ -1,0 +1,9 @@
+{
+  "id": "ses_oc_json",
+  "slug": "demo-json",
+  "projectID": "proj_demo",
+  "directory": "/tmp/demo-app",
+  "title": "JSON fixture session",
+  "version": "1.18.21",
+  "time": { "created": 1793354400000, "updated": 1793354460000 }
+}

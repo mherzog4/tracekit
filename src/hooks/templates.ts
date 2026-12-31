@@ -178,6 +178,7 @@ case "$agent" in
   claude|claude-code) set -- "$@" --harness claude-code ;;
   codex|codex-cli) set -- "$@" --harness codex-cli ;;
   pi) set -- "$@" --harness pi ;;
+  opencode) set -- "$@" --harness opencode ;;
 esac
 ${command} "$@" >/dev/null || true
 exit 0

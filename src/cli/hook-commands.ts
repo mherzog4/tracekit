@@ -11,10 +11,11 @@ import {
   runHook,
   uninstallHooks,
 } from "../hooks/index";
+import { HARNESS_NAMES } from "../adapters/registry";
 import type { HarnessName } from "../model/types";
 import { EXIT, formatError, toTracekitError, usageError } from "./errors";
 
-const harnessChoice = ["claude-code", "codex-cli", "pi"] as const;
+const harnessChoice = HARNESS_NAMES;
 const targetChoice = ["claude-code", "codex", "codex-cli", "pi", "herdr", "all"] as const;
 const scopeChoice = ["user", "project"] as const;
 

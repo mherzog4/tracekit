@@ -1,15 +1,7 @@
 import { readFile } from "node:fs/promises";
+import { inferRegisteredHarness } from "../adapters/registry";
 import type { HarnessName } from "../model/types";
 import type { ParsedHookInput } from "./types";
-
-const HARNESS_ALIASES: Record<string, HarnessName> = {
-  "claude-code": "claude-code",
-  claude: "claude-code",
-  claude_code: "claude-code",
-  "codex-cli": "codex-cli",
-  codex: "codex-cli",
-  pi: "pi",
-};
 
 export async function parseHookInput(options: {
   path?: string;
@@ -130,6 +122,13 @@ function inferHarness(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): Har
     if (normalized.includes("/.claude/") || /\/claude-code\//.test(normalized)) return "claude-code";
     if (normalized.includes("/.codex/") || /rollout-.*\.jsonl/.test(normalized)) return "codex-cli";
     if (normalized.includes("/.pi/") || normalized.includes("/sessions/--")) return "pi";
+    if (
+      normalized.includes("/opencode/") ||
+      normalized.includes("/.local/share/opencode/") ||
+      /(?:^|[\\/])opencode(?:-[A-Za-z0-9._-]+)?\.db(?:#|$)/.test(normalized)
+    ) {
+      return "opencode";
+    }
   }
   if (event === "stop" && !firstString(raw["turn_id"])) return "claude-code";
   return undefined;
@@ -137,7 +136,8 @@ function inferHarness(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): Har
 
 function aliasHarness(value: string | undefined): HarnessName | undefined {
   if (!value) return undefined;
-  return HARNESS_ALIASES[value.trim().toLowerCase()];
+  const inferred = inferRegisteredHarness(value.trim().toLowerCase());
+  return inferred === "unknown" ? undefined : inferred;
 }
 
 function firstString(value: unknown): string | undefined {

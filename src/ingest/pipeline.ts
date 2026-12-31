@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Chunk, Effect, Stream } from "effect";
 import { joinCodexSessions } from "../adapters/codex-cli";
 import { discoverSessionsDetailed, type DiscoverOptions, type DiscoveredSession } from "../adapters/discover";
+import { sourceStillPresent } from "../adapters/opencode";
 import { loadOne, type LoadFailure } from "../adapters/load";
 import { linkPiParentSessions } from "../adapters/pi";
 import { sessionToAtifJsonl } from "../atif/document";
@@ -545,7 +546,7 @@ async function sessionSourcesPresent(
   const paths = sources.filter((source) => source.sessionId === session.sessionId).map((source) => source.path);
   const candidates = paths.length > 0 ? paths : [session.sourcePath];
   for (const path of candidates) {
-    if (await fingerprintSource(path, [], { hash: false })) return true;
+    if (await sourceStillPresent(path)) return true;
   }
   return false;
 }

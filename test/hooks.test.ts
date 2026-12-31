@@ -7,6 +7,7 @@ import { FIXTURES } from "./helpers";
 const CLAUDE = join(FIXTURES, "claude-code", "sess-cc-1.jsonl");
 const CODEX = join(FIXTURES, "codex-cli", "rollout-2026-10-30T11-00-00-cx-1.jsonl");
 const PI = join(FIXTURES, "pi", "2026-10-30T12-00-00-000Z_pi-sess-1.jsonl");
+const OPENCODE = join(FIXTURES, "opencode", "json", "storage", "session", "proj_demo", "ses_oc_json.json");
 const SECRET = ["sk", "abcdefghijklmnopqrstuvwxyz"].join("-");
 
 async function runCli(
@@ -321,6 +322,20 @@ describe("post-run hooks", () => {
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout).ok).toBe(true);
     expect(JSON.parse(result.stdout).harness).toBe("claude-code");
+  });
+
+  test("analyzes an opencode session through the shared harness registry", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-hook-oc-"));
+    const store = join(work, "store");
+    const result = await runCli(
+      ["hook", "run", "--path", OPENCODE, "--harness", "opencode", "--out", store, "--timeout-ms", "15000"],
+      work,
+    );
+    expect(result.code).toBe(0);
+    const summary = JSON.parse(result.stdout);
+    expect(summary.ok).toBe(true);
+    expect(summary.harness).toBe("opencode");
+    expect(summary.updated).toBe(true);
   });
 
   test("hook modules do not open network clients", async () => {

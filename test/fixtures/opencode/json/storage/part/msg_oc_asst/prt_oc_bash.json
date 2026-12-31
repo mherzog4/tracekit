@@ -1,0 +1,16 @@
+{
+  "id": "prt_oc_bash",
+  "sessionID": "ses_oc_json",
+  "messageID": "msg_oc_asst",
+  "type": "tool",
+  "callID": "call_oc_bash",
+  "tool": "bash",
+  "state": {
+    "status": "completed",
+    "input": { "command": "pytest tests/test_auth.py" },
+    "output": "1 failed",
+    "title": "Bash",
+    "metadata": { "exit": 1 },
+    "time": { "start": 1793354404000, "end": 1793354405000 }
+  }
+}

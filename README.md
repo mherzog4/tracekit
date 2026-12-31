@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
 
-TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, and pi sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
+TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, pi, and opencode sessions with zero config, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
 
 TraceKit focuses on **cross-harness diagnosis and dataset curation**. Session viewers replay one harness's logs. TraceKit compares failure modes, wasted tokens, and cost across harnesses, then turns the same normalized trajectories into shareable ATIF or eval datasets.
 
@@ -105,6 +105,11 @@ bun src/cli.ts report --in .tracekit --format table
 bun src/cli.ts report --in .tracekit --format ndjson
 bun src/cli.ts report --in .tracekit --format md
 
+# optional human-readable cluster names (opt-in; default reports stay local and free)
+# TRACEKIT_LLM_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY as required by the provider
+bun src/cli.ts report --in .tracekit --name-clusters --llm-provider ollama --llm-model llama3.2
+bun src/cli.ts report --in .tracekit --name-clusters --llm-provider openai --llm-model gpt-4o-mini --max-llm-tokens 8000 --max-llm-cost 0.05
+
 # detector precision/recall benchmark (JSON)
 bun run benchmark:detectors
 
@@ -121,7 +126,7 @@ bun src/cli.ts validate trajectories.atif.jsonl
 bun src/cli.ts export --in trajectories.atif.jsonl --check-redaction
 ```
 
-Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi`. Pass `--no-redact` to print or export raw text.
+Override discovery with `--path` (repeatable) and `--harness claude-code|codex-cli|pi|opencode`. Pass `--no-redact` to print or export raw text.
 
 Ingest merges into an existing store by default and reparses only new or changed source files, including Claude subagent transcripts. Use `--replace` to rewrite the index from the current run, `--prune` to drop sessions whose source files disappeared, `--concurrency N` to bound parallel session loads, and `--strict` to fail when any session is skipped. `--verbose` includes per-session diagnostics; the default ingest output is a summary.
 
@@ -136,6 +141,10 @@ bun src/cli.ts hook uninstall --target claude-code
 ```
 
 `report` and `export` accept `--detector`, `--severity`, `--harness`, `--model`, `--since`, and `--until`. `export --only-failures` keeps sessions that have at least one matching finding. Parent and child trajectories stay together: a session is kept when any of its trajectories match.
+
+Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `--name-clusters` to add a short `label` and `summary` to each existing cluster. That pass never changes detector findings or cluster membership. Only redacted, size-limited cluster summaries are sent. Transcript text is treated as untrusted data, and model output is validated with `effect/Schema`. Results are cached by redacted summary hash plus provider, model, and endpoint. `--max-llm-tokens` and `--max-llm-cost` cap spend; usage is reported on the named report. Provider failure, timeout, budget exhaustion, or invalid output falls back to deterministic cluster names. Remote `--llm-endpoint` values must use HTTPS; HTTP is allowed only on loopback. `--llm-cache` must point at a TraceKit cache file, not an existing export.
+
+`--llm-provider` is `openai`, `anthropic`, or `ollama`. `--llm-model` and `--llm-endpoint` override the provider defaults (`gpt-4o-mini` / `https://api.openai.com/v1`, `claude-3-5-haiku-latest` / `https://api.anthropic.com`, `llama3.2` / `http://127.0.0.1:11434`). `--model` still filters sessions by the harness model and is unrelated to `--llm-model`. API keys come from `TRACEKIT_LLM_API_KEY`, or from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Local Ollama needs no key. HTTP endpoints are accepted only for loopback hosts so API keys and cluster summaries are not sent in the clear.
 
 ## CLI reference
 
@@ -154,7 +163,7 @@ Common flags:
 | Flag | Commands | Meaning |
 | --- | --- | --- |
 | `--path` | `ingest`, `hook` | Explicit session file or directory; repeatable for `ingest` |
-| `--harness` | `ingest`, `report`, `export`, `hook` | Limit to `claude-code`, `codex-cli`, or `pi` |
+| `--harness` | `ingest`, `report`, `export`, `hook` | Limit to `claude-code`, `codex-cli`, `pi`, or `opencode` |
 | `--out` | `ingest`, `export`, `hook` | Store directory or export path |
 | `--in` | `report`, `export`, `search`, `rebuild-index` | Store directory or ATIF export |
 | `--timeout-ms` / `--feedback` / `--max-retries` | `hook` | Time budget, opt-in continuation, and loop-guard retry cap |
@@ -166,6 +175,10 @@ Common flags:
 | `--only-failures` | `export` | Keep sessions with at least one matching finding |
 | `--check-redaction` | `export` | Scan an existing export; non-zero if residual sensitive data remains |
 | `--no-redact` | `report`, `export` | Emit raw text |
+| `--name-clusters` | `report` | Opt-in LLM pass that adds `label` and `summary` to existing clusters |
+| `--llm-provider` / `--llm-model` / `--llm-endpoint` | `report` | Naming provider (`openai`, `anthropic`, `ollama`), model, and HTTP endpoint; requires `--name-clusters` |
+| `--max-llm-tokens` / `--max-llm-cost` | `report` | Token and USD caps for `--name-clusters` (defaults 100000 and $0.25) |
+| `--llm-timeout-ms` / `--llm-cache` | `report` | Per-call timeout and local cache path for `--name-clusters` |
 | `--json` | all | Machine-readable errors on stderr |
 | `--strict` / `--replace` / `--concurrency` | `ingest` | Fail on skips, rewrite the store, bound parallel loads |
 
@@ -224,10 +237,10 @@ native sessions  →  harness adapters  →  normalized trajectories
 
 ## Privacy
 
-Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
+Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports and exports are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
-- **Harness adapters** parse Claude Code, Codex CLI, and pi into a plain TypeScript session model.
+- **Harness adapters** parse Claude Code, Codex CLI, pi, and opencode into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
 - **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
 
@@ -242,6 +255,7 @@ Ingest stores original, unredacted sessions in `.tracekit/` with private file pe
 | Claude Code | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` plus `<uuid>/subagents/*.jsonl` (`CLAUDE_CONFIG_DIR` overrides the root) |
 | Codex CLI | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and `.jsonl.zst`, plus `~/.codex/archived_sessions/` (`CODEX_HOME` overrides the root). `.jsonl.zst` uses native `zlib` zstd when available (Node 22.15+) and a bundled decoder on earlier Node 22 and Bun |
 | pi | `~/.pi/agent/sessions/--<encoded-cwd>--/<ts>_<uuid>.jsonl`. Session trees v2 and v3 are supported; in-file branches become fork trajectories with stable leaf ids |
+| opencode | `~/.local/share/opencode/opencode.db` (or `opencode-<channel>.db`) plus leftover JSON under `storage/`. `XDG_DATA_HOME` relocates the data root; `OPENCODE_DB` overrides the database filename. TraceKit opens SQLite read-only through the Node 22 / Bun `node:sqlite` / `bun:sqlite` adapter. Supported stores: pre-1.2 JSON trees, 1.x `session`/`message`/`part` tables, and 2.x `session_v2`/`session_message` (with optional `session_part`). Child sessions (`parent_id`) become subagent trajectories. |
 
 ## ATIF v2.0
 

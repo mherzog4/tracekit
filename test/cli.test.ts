@@ -1,15 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FIXTURES } from "./helpers";
+import { writeOpencodeV2Db } from "./opencode-db";
 
-async function runCli(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runCli(
+  args: string[],
+  cwd: string,
+  extraEnv: Record<string, string | undefined> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(["bun", "src/cli", ...args], {
     cwd: join(import.meta.dir, ".."),
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, HOME: cwd },
+    env: { ...process.env, HOME: cwd, XDG_DATA_HOME: undefined, OPENCODE_DB: undefined, ...extraEnv },
   });
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
@@ -118,5 +123,38 @@ describe("CLI", () => {
     );
     expect(eventsReport.code).toBe(0);
     expect(JSON.parse(eventsReport.stdout).session_count).toBe(1);
+  }, 20000);
+
+  test("ingests opencode JSON and SQLite fixtures, including --harness and zero-config discovery", async () => {
+    const work = await mkdtemp(join(tmpdir(), "tracekit-oc-cli-"));
+    const store = join(work, "store");
+    const jsonSession = join(FIXTURES, "opencode", "json", "storage", "session", "proj_demo", "ses_oc_json.json");
+    const ingestJson = await runCli(
+      ["ingest", "--harness", "opencode", "--path", jsonSession, "--out", store],
+      work,
+    );
+    expect(ingestJson.code).toBe(0);
+    expect(JSON.parse(ingestJson.stdout).session_count).toBe(1);
+
+    const report = await runCli(["report", "--in", store, "--format", "json", "--harness", "opencode"], work);
+    expect(report.code).toBe(0);
+    expect(JSON.parse(report.stdout).session_count).toBe(1);
+
+    const atifOut = join(work, "opencode.atif.jsonl");
+    const exported = await runCli(["export", "--in", store, "--format", "atif", "--out", atifOut, "--no-redact"], work);
+    expect(exported.code).toBe(0);
+    const atif = await readFile(atifOut, "utf8");
+    expect(atif).toContain("ses_oc_json");
+    expect(atif).toContain("ATIF-v2.0");
+    const validate = await runCli(["validate", atifOut, "--json"], work);
+    expect(validate.code).toBe(0);
+
+    const home = join(work, "home");
+    const data = join(home, ".local", "share", "opencode");
+    await mkdir(data, { recursive: true });
+    await writeOpencodeV2Db(join(data, "opencode.db"));
+    const discovered = await runCli(["ingest", "--harness", "opencode", "--out", join(work, "home-store")], home);
+    expect(discovered.code).toBe(0);
+    expect(JSON.parse(discovered.stdout).session_count).toBe(1);
   }, 20000);
 });
