@@ -112,6 +112,9 @@ bun run benchmark:detectors
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.jsonl
 bun src/cli.ts export --in .tracekit --format atif --out trajectories.atif.tar.zst
 bun src/cli.ts export --in .tracekit --format evals --out evals.jsonl
+bun src/cli.ts export --in .tracekit --format evals --harbor-out harbor-tasks
+bun src/cli.ts export --in .tracekit --format sft --out sft.jsonl
+bun src/cli.ts export --in .tracekit --format dpo --min-quality 0.5 --out dpo.jsonl
 bun src/cli.ts validate trajectories.atif.jsonl
 
 # verify a shareable export without writing a new file
@@ -130,7 +133,7 @@ Ingest merges into an existing store by default. Use `--replace` to rewrite the 
 | --- | --- |
 | `tracekit ingest` | Discover local sessions, normalize them to ATIF v2.0, and write `.tracekit/` |
 | `tracekit report` | Cluster deterministic failure modes and wasted tokens/cost |
-| `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, or eval JSONL |
+| `tracekit export` | Write redacted ATIF JSONL, an ATIF archive, eval/SFT/DPO JSONL, or Harbor task directories |
 | `tracekit validate` | Validate `.atif.jsonl`, `.atif-e.jsonl`, or `.atif.tar.zst` |
 
 Common flags:
@@ -141,7 +144,9 @@ Common flags:
 | `--harness` | `ingest`, `report`, `export` | Limit to `claude-code`, `codex-cli`, or `pi` |
 | `--out` | `ingest`, `export` | Store directory or export path |
 | `--in` | `report`, `export` | Store directory or ATIF export |
-| `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals` |
+| `--format` | `report`, `export` | Report: `json`, `table`, `ndjson`, `md`. Export: `atif`, `evals`, `sft`, `dpo` |
+| `--harbor-out` | `export` | Materialize Harbor task directories from `--format evals` |
+| `--min-quality` | `export` | Drop DPO pairs below this `0..1` score; requires `--format dpo` |
 | `--detector` / `--severity` / `--model` | `report`, `export` | Filter findings |
 | `--since` / `--until` | `report`, `export` | Filter by session time |
 | `--only-failures` | `export` | Keep sessions with at least one matching finding |

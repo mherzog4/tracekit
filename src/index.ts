@@ -17,6 +17,10 @@ export { redactText, redactJsonl, redactValue, scanJsonl, scanText, scanValue, s
 export { buildReport, renderMarkdown, renderTable, renderNdjson } from "./report/report";
 export { DEFAULT_PRICE_TABLE, PRICE_TABLE_VERSION } from "./report/prices";
 export { WASTE_ATTRIBUTION } from "./report/waste";
-export { sessionsToEvalJsonl } from "./export/evals";
+export { sessionsToEvalJsonl, sessionsToEvalCases } from "./export/evals";
+export { sessionsToSftJsonl, sessionsToSftExamples } from "./export/sft";
+export { sessionsToDpoJsonl, sessionsToDpoPairs } from "./export/dpo";
+export { writeHarborTasks, evalCaseToHarborTask } from "./export/harbor";
+export { validateEvalJsonl, validateSftJsonl, validateDpoJsonl } from "./export/schema";
 export { runAtlas, loadAtlasSessions, checkAtlasRedaction, verifyAtlasOutput, buildAtlasMetrics } from "./atlas/index";
 export type * from "./model/types";
