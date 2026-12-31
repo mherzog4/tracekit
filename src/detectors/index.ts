@@ -8,6 +8,9 @@ import { subagentOrphanDetector } from "./subagent_orphan";
 import { tokenBurnNoProgressDetector } from "./token_burn_no_progress";
 import { verificationSkipDetector } from "./verification_skip";
 
+/** Bump when detector logic changes so stored findings are recomputed. */
+export const DETECTOR_SET_VERSION = "1.0.0";
+
 export const DETECTORS: readonly Detector[] = [
   shellRetryLoopDetector,
   editThrashDetector,

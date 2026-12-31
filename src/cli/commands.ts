@@ -8,14 +8,21 @@ import { applyAtifPreviews } from "../atif/preview";
 import { validateAtifJsonl } from "../atif/validator";
 import { runDetectors } from "../detectors/index";
 import { sessionsToEvalJsonl } from "../export/evals";
-import { runIngest } from "../ingest/pipeline";
+import { runIngest, runRebuildIndex } from "../ingest/pipeline";
 import { writeFileAtomic } from "../io/atomic";
-import { DETECTOR_IDS, type DetectorId, type HarnessName, type NormalizedSession, type Severity } from "../model/types";
+import {
+  DETECTOR_IDS,
+  type DetectorId,
+  type Finding,
+  type HarnessName,
+  type NormalizedSession,
+  type Severity,
+} from "../model/types";
 import { redactJsonl, redactValue, scanJsonl, summarizeHits } from "../redact/redact";
 import { filterSessions, type SessionFilter } from "../report/filter";
 import { DEFAULT_PRICE_TABLE, parsePriceTable, type PriceTable } from "../report/prices";
 import { buildReport, renderMarkdown, renderNdjson, renderTable } from "../report/report";
-import { readStore } from "../store/store";
+import { readCachedSessions, searchIndex } from "../store/index-db";
 import {
   EXIT,
   emptyDiscoveryError,
@@ -57,6 +64,7 @@ export const ingestCommand = Command.make(
     strict: Options.boolean("strict").pipe(Options.withDefault(false)),
     replace: Options.boolean("replace").pipe(Options.withDefault(false)),
     verbose: Options.boolean("verbose").pipe(Options.withDefault(false)),
+    prune: Options.boolean("prune").pipe(Options.withDefault(false)),
     json: jsonOption,
     quiet: quietOption,
     progress: progressOption,
@@ -72,6 +80,7 @@ export const ingestCommand = Command.make(
         strict: opts.strict,
         replace: opts.replace,
         verbose: opts.verbose,
+        prune: opts.prune,
         onProgress:
           opts.quiet || !opts.progress
             ? undefined
@@ -79,7 +88,7 @@ export const ingestCommand = Command.make(
                 process.stderr.write(`ingest ${done}/${total} ${path}\n`);
               },
       });
-      if (summary.session_count === 0 && summary.skipped_count === 0) {
+      if (summary.session_count === 0 && summary.skipped_count === 0 && summary.deleted.length === 0) {
         throw emptyDiscoveryError();
       }
       await ConsoleLog(JSON.stringify(summary, null, 2));
@@ -116,9 +125,10 @@ export const reportCommand = Command.make(
   (opts) =>
     runCli(opts.json || opts.format === "json" || opts.format === "ndjson", async () => {
       const table = await loadPriceTable(opts.priceTable);
-      const sessions = await loadSessions(opts.in);
-      const filtered = filterSessions(sessions, runDetectors, toFilter(opts));
-      const report = buildReport(filtered.sessions, undefined, table);
+      const loaded = await loadReportInput(opts.in);
+      const filtered = filterSessions(loaded.sessions, loaded.findingsFor, toFilter(opts));
+      const findings = filtered.sessions.flatMap((session) => loaded.findingsFor(session));
+      const report = buildReport(filtered.sessions, undefined, table, findings);
       const visible = opts.noRedact ? report : redactValue(report);
       if (opts.format === "md") await ConsoleLog(renderMarkdown(visible));
       else if (opts.format === "table") await ConsoleLog(renderTable(visible));
@@ -157,7 +167,7 @@ export const exportCommand = Command.make(
         throw usageError("export requires --format atif|evals");
       }
       const loaded = await loadExportInputPromise(opts.in);
-      const filtered = filterSessions(loaded.sessions, runDetectors, {
+      const filtered = filterSessions(loaded.sessions, loaded.findingsFor, {
         ...toFilter(opts),
         onlyFailures: opts.onlyFailures,
       });
@@ -167,14 +177,14 @@ export const exportCommand = Command.make(
       let body = "";
       if (opts.format.value === "atif") {
         body = sessionsToAtifJsonl(
-          sessions.map((session) => ({ session, findings: runDetectors(session) })),
+          sessions.map((session) => ({ session, findings: loaded.findingsFor(session) })),
         );
         const validated = validateAtifJsonl(body, { strict: true });
         if (!validated.ok) {
           throw invalidDataError(`ATIF export failed validation: ${validated.issues[0]?.message ?? "unknown"}`);
         }
       } else {
-        body = sessionsToEvalJsonl(sessions);
+        body = sessionsToEvalJsonl(sessions, loaded.findingsFor);
       }
       const redaction = shouldRedact ? redactJsonl(body) : { text: body, hits: [] };
       body = redaction.text;
@@ -261,8 +271,60 @@ export const validateCommand = Command.make(
     }),
 );
 
+export const searchCommand = Command.make(
+  "search",
+  {
+    query: Args.text({ name: "query" }),
+    in: inOption,
+    kind: Options.choice("kind", ["message", "command", "path", "evidence"] as const).pipe(Options.optional),
+    limit: Options.integer("limit").pipe(Options.withDefault(50)),
+    noRedact: Options.boolean("no-redact").pipe(Options.withDefault(false)),
+    json: jsonOption,
+  },
+  (opts) =>
+    runCli(true, async () => {
+      if (opts.query.trim() === "") throw usageError("search requires a query");
+      if (opts.limit < 1) throw usageError("--limit must be >= 1");
+      const hits = await searchIndex(opts.in, opts.query, {
+        limit: opts.limit,
+        kind: Option.isSome(opts.kind) ? opts.kind.value : undefined,
+      });
+      const payload = {
+        ok: true,
+        command: "search" as const,
+        query: opts.query,
+        in: opts.in,
+        redacted: !opts.noRedact,
+        hit_count: hits.length,
+        hits,
+      };
+      const visible = opts.noRedact ? payload : redactValue(payload);
+      await ConsoleLog(JSON.stringify(visible, null, 2));
+    }),
+);
+
+export const rebuildIndexCommand = Command.make(
+  "rebuild-index",
+  {
+    in: inOption,
+    json: jsonOption,
+  },
+  (opts) =>
+    runCli(opts.json, async () => {
+      const result = await runRebuildIndex(opts.in);
+      await ConsoleLog(JSON.stringify(result, null, 2));
+    }),
+);
+
 export const rootCommand = Command.make("tracekit").pipe(
-  Command.withSubcommands([ingestCommand, reportCommand, exportCommand, validateCommand]),
+  Command.withSubcommands([
+    ingestCommand,
+    reportCommand,
+    exportCommand,
+    searchCommand,
+    rebuildIndexCommand,
+    validateCommand,
+  ]),
 );
 
 function runCli(json: boolean, fn: () => Promise<void>) {
@@ -315,16 +377,20 @@ async function loadPriceTable(path: Option.Option<string>): Promise<PriceTable> 
   }
 }
 
-async function loadSessions(input: string): Promise<NormalizedSession[]> {
-  return (await loadExportInputPromise(input)).sessions;
+async function loadReportInput(input: string): Promise<LoadedInput> {
+  return loadExportInputPromise(input);
 }
 
-async function loadExportInputPromise(
-  input: string,
-): Promise<{ sessions: NormalizedSession[]; blobs: Map<string, Uint8Array> }> {
+interface LoadedInput {
+  sessions: NormalizedSession[];
+  blobs: Map<string, Uint8Array>;
+  findingsFor: (session: NormalizedSession) => Finding[];
+}
+
+async function loadExportInputPromise(input: string): Promise<LoadedInput> {
   if (input.endsWith(".atif.tar.zst") || input.endsWith(".tar.zst")) {
     const loaded = await readAtifInput(input);
-    return { sessions: await loadAtifSessions(input), blobs: loaded.blobs };
+    return { sessions: await loadAtifSessions(input), blobs: loaded.blobs, findingsFor: runDetectors };
   }
   const info = await stat(input).catch(() => undefined);
   if (!info) throw missingStoreError(input);
@@ -336,10 +402,16 @@ async function loadExportInputPromise(
       input.endsWith(".atif.jsonl") ||
       input.endsWith(".atif-e.jsonl")
     ) {
-      return { sessions: await loadAtifSessions(input), blobs: new Map() };
+      return { sessions: await loadAtifSessions(input), blobs: new Map(), findingsFor: runDetectors };
     }
   }
-  return { sessions: await readStore(input), blobs: new Map() };
+  const cached = await readCachedSessions(input);
+  const findingsBySession = new Map(cached.map((item) => [item.session.sessionId, item.findings]));
+  return {
+    sessions: cached.map((item) => item.session),
+    blobs: new Map(),
+    findingsFor: (session) => findingsBySession.get(session.sessionId) ?? runDetectors(session),
+  };
 }
 
 async function checkExistingExport(input: string) {

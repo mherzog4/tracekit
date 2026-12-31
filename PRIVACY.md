@@ -4,7 +4,7 @@ TraceKit inspects local coding-agent sessions. Those sessions often contain sour
 
 ## Local store
 
-`tracekit ingest` writes the original, unredacted sessions to `.tracekit/` (or the directory passed to `--out`). Files are created with private permissions (`0700` directories, `0600` files), but the store still contains raw trajectory text.
+`tracekit ingest` writes the original, unredacted sessions to `.tracekit/` (or the directory passed to `--out`), including `index.json`, per-session ATIF files, and a private SQLite/FTS5 cache (`index.sqlite`). Files are created with private permissions (`0700` directories, `0600` files), but the store still contains raw trajectory text.
 
 The local store is a working cache, not a sanitized export. Do not share `.tracekit/` or commit it.
 

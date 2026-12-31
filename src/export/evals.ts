@@ -1,11 +1,14 @@
 import { runDetectors } from "../detectors/index";
-import type { NormalizedSession } from "../model/types";
+import type { Finding, NormalizedSession } from "../model/types";
 
-export function sessionsToEvalJsonl(sessions: NormalizedSession[]): string {
+export function sessionsToEvalJsonl(
+  sessions: NormalizedSession[],
+  findingsFor: (session: NormalizedSession) => Finding[] = runDetectors,
+): string {
   const rows = sessions.map((session) => {
     const root = session.trajectories.find((trajectory) => !trajectory.parentTrajectoryId) ?? session.trajectories[0];
     const prompt = root?.steps.find((step) => step.source === "user")?.text ?? "";
-    const findings = runDetectors(session);
+    const findings = findingsFor(session);
     return {
       id: session.sessionId,
       session_id: session.sessionId,
