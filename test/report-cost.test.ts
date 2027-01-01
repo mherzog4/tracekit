@@ -3,7 +3,7 @@ import { parseClaudeCodeSession } from "../src/adapters/claude-code";
 import { parseCodexSession } from "../src/adapters/codex-cli";
 import { parsePiSession } from "../src/adapters/pi";
 import { buildReport } from "../src/report/report";
-import { DEFAULT_PRICE_TABLE } from "../src/report/prices";
+import { DEFAULT_PRICE_TABLE, lookupPrice } from "../src/report/prices";
 import { makeSession, step } from "./helpers";
 import { readFixture } from "./helpers";
 
@@ -240,4 +240,97 @@ describe("wasted tokens and costs", () => {
     expect(sonnet?.wasted_tokens).toBe(240);
     expect(opus?.wasted_tokens).toBe(120);
   });
+
+  test("claude-opus-5-5 estimates USD instead of falling into unknown_tokens", () => {
+    const report = buildReport([retryLoopSession("claude-opus-5-5")], "2026-10-30T00:00:00Z");
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-5-5")).toEqual({
+      input: 4,
+      output: 20,
+      cacheRead: 0.2,
+      cacheWrite: 5,
+    });
+    expect(report.waste.totals.cost.unknown_tokens).toBe(0);
+    expect(report.waste.totals.cost.estimated_usd).toBeGreaterThan(0);
+    expect(report.waste.totals.cost.known_usd).toBe(report.waste.totals.cost.estimated_usd);
+    const bucket = report.waste.by_model.find((item) => item.key === "claude-opus-5-5");
+    expect(bucket?.cost.unknown_tokens).toBe(0);
+    expect(bucket?.cost.estimated_usd).toBeGreaterThan(0);
+  });
+
+  test("dated claude-opus-5-5 snapshots use the same list price", () => {
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-5-5-20251101")).toEqual(
+      lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-5-5"),
+    );
+  });
+
+  test("recent Claude and GPT ids use their own list prices", () => {
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-sonnet-4-5")).toEqual({
+      input: 3,
+      output: 15,
+      cacheRead: 0.3,
+      cacheWrite: 3.75,
+    });
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-4-5")).toEqual({
+      input: 5,
+      output: 25,
+      cacheRead: 0.5,
+      cacheWrite: 6.25,
+    });
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-4-6")).toEqual({
+      input: 5,
+      output: 25,
+      cacheRead: 0.5,
+      cacheWrite: 6.25,
+    });
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-4")).toEqual({
+      input: 15,
+      output: 75,
+      cacheRead: 1.5,
+      cacheWrite: 18.75,
+    });
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "gpt-5.6-sol")).toEqual({
+      input: 5,
+      output: 30,
+      cacheRead: 0.5,
+      cacheWrite: 6.25,
+    });
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "gpt-5")).toEqual({
+      input: 1.25,
+      output: 10,
+      cacheRead: 0.125,
+      cacheWrite: 1.25,
+    });
+  });
 });
+
+function retryLoopSession(model: string) {
+  const fail = (actionId: string) => [
+    {
+      actionId,
+      name: "Bash",
+      arguments: { command: "pytest" },
+      outputText: "fail",
+      errored: true,
+      command: "pytest",
+      canonicalType: "shell_command" as const,
+    },
+  ];
+  return makeSession({
+    trajectories: [
+      {
+        trajectoryId: "traj-1",
+        sessionId: "sess-1",
+        harness: "claude-code",
+        model,
+        steps: [
+          step(1, "user", "go"),
+          step(2, "agent", "retry", fail("a1"), { metrics: { inputTokens: 100, outputTokens: 20 } }),
+          step(3, "agent", "retry", fail("a2"), { metrics: { inputTokens: 100, outputTokens: 20 } }),
+          step(4, "agent", "retry", fail("a3"), { metrics: { inputTokens: 100, outputTokens: 20 } }),
+        ],
+        status: "completed",
+        sourcePath: "memory",
+      },
+    ],
+  });
+}

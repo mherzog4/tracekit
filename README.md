@@ -1,11 +1,11 @@
-# TraceKit — Coding Agent Debugger and Trajectory Dataset Curation
+# TraceKit: Coding Agent Debugger and Trajectory Dataset Curation
 
 [![CI](https://github.com/mherzog4/tracekit/actions/workflows/ci.yml/badge.svg)](https://github.com/mherzog4/tracekit/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@tracekit/cli.svg)](https://www.npmjs.com/package/@tracekit/cli)
 [![ATIF v2.0](https://img.shields.io/badge/ATIF-v2.0-1f6feb.svg)](https://atif.harborframework.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
-[![Bun](https://img.shields.io/badge/Bun-1.1%2B-000000.svg)](package.json)
+[![Bun](https://img.shields.io/badge/Bun-1.4%2B-000000.svg)](package.json)
 
 TraceKit is an open-source, MIT-licensed coding agent debugger for **cross-harness diagnosis and dataset curation**. It discovers local **Claude Code**, **Codex CLI**, **pi**, and **opencode** sessions with zero config, imports **Cursor** and **Devin** exports from local files, and normalizes every trajectory to **ATIF v2.0**.
 
@@ -233,7 +233,7 @@ With `--json`, failures write a structured error object to stderr and leave stdo
 
 ## Wasted tokens and cost
 
-Reports include failure counts, wasted tokens, and wasted USD by failure mode, harness, and model, plus a cross-harness total. Costs use harness-reported values when present and otherwise a versioned offline price table (`src/report/prices.ts`, override with `--price-table`). Output separates `reported_usd`, `estimated_usd`, and unknown cost. Unknown cost is never treated as zero.
+Reports include failure counts, wasted tokens, and wasted USD by failure mode, harness, and model, plus a cross-harness total. Costs use harness-reported values when present and otherwise a versioned offline price table (`src/report/prices.ts`, override with `--price-table`). The table stores standard list prices in USD per million tokens, including cache-read and cache-write rates. Lookup prefers the longest matching model id so dated snapshots and family suffixes resolve to the correct row. Output separates `reported_usd`, `estimated_usd`, and unknown cost. Unknown cost is never treated as zero.
 
 Attribution rules:
 
@@ -383,13 +383,15 @@ Default ingest, report, and export stay local. Reports and exports are redacted 
 
 ### Which runtimes are supported?
 
-Node 22+ and Bun 1.1+. Install with `npx @tracekit/cli` or `bunx @tracekit/cli`.
+Node 22+ for the published CLI. Contributors who install from a checkout need Bun 1.4 or newer because `bun.lock` uses `lockfileVersion` 2. CI uses Bun 1.5.0. Install the published CLI with `npx @tracekit/cli` or `bunx @tracekit/cli`.
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, a step-by-step guide to adding a pure TypeScript detector without learning Effect, a shorter harness-adapter guide, and the fixture anonymization rules. Do not commit real session data.
 
 ## Development
+
+Use Bun 1.4 or newer. The committed `bun.lock` is `lockfileVersion` 2, which Bun 1.2 and 1.3 cannot read (`Unknown lockfile version`). CI pins Bun 1.5.0. If `bun install` fails on an older Bun, upgrade Bun or run `bunx bun@1.5.0 install`. Do not delete `bun.lock` and regenerate it with Bun 1.2, because that rewrites the lockfile to the older format.
 
 ```bash
 bun install
