@@ -241,6 +241,31 @@ describe("wasted tokens and costs", () => {
     expect(opus?.wasted_tokens).toBe(120);
   });
 
+  test("claude-opus-5-6 estimates the $4/$20 list price through the reporting path", () => {
+    const report = buildReport([retryLoopSession("claude-opus-5-6")], "2026-10-30T00:00:00Z");
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-5-6")).toEqual({
+      input: 4,
+      output: 20,
+      cacheRead: 0.2,
+      cacheWrite: 5,
+    });
+    expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-5")).toEqual({
+      input: 5,
+      output: 25,
+      cacheRead: 0.5,
+      cacheWrite: 6.25,
+    });
+    // Three wasted retry steps, each with 100 input and 20 output tokens.
+    // Opus 5.6: 3 * (100 * 4 + 20 * 20) / 1e6 = 0.0024
+    // Opus 5 would be 3 * (100 * 5 + 20 * 25) / 1e6 = 0.003
+    expect(report.waste.totals.cost.unknown_tokens).toBe(0);
+    expect(report.waste.totals.cost.estimated_usd).toBeCloseTo(0.0024);
+    expect(report.waste.totals.cost.known_usd).toBe(report.waste.totals.cost.estimated_usd);
+    const bucket = report.waste.by_model.find((item) => item.key === "claude-opus-5-6");
+    expect(bucket?.cost.unknown_tokens).toBe(0);
+    expect(bucket?.cost.estimated_usd).toBeCloseTo(0.0024);
+  });
+
   test("claude-opus-5-5 estimates USD instead of falling into unknown_tokens", () => {
     const report = buildReport([retryLoopSession("claude-opus-5-5")], "2026-10-30T00:00:00Z");
     expect(lookupPrice(DEFAULT_PRICE_TABLE, "claude-opus-5-5")).toEqual({
