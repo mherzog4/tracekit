@@ -1,4 +1,4 @@
-export const PRICE_TABLE_VERSION = "2026-12-01";
+export const PRICE_TABLE_VERSION = "2027-01-01";
 
 export interface ModelPrice {
   input: number;
@@ -14,16 +14,41 @@ export interface PriceTable {
   models: Record<string, ModelPrice>;
 }
 
-/** Offline list prices in USD per million tokens. Override with --price-table. */
+/**
+ * Offline list prices in USD per million tokens. Override with --price-table.
+ *
+ * Field convention matches the original 2026-12-01 table: `input` and `output`
+ * are uncached list prices, `cacheRead` is the cache-hit rate, and `cacheWrite`
+ * is the short-lived cache-write rate (Claude 5-minute writes, OpenAI cache writes).
+ *
+ * Sources, standard global list prices:
+ * - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+ * - OpenAI: https://developers.openai.com/api/docs/pricing
+ *
+ * More specific IDs are listed before family prefixes. Lookup also prefers the
+ * longest matching key so `claude-opus-4-5` does not inherit `claude-opus-4`.
+ */
 export const DEFAULT_PRICE_TABLE: PriceTable = {
   version: PRICE_TABLE_VERSION,
   currency: "USD",
   unit: "per_million_tokens",
   models: {
     "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
     "claude-sonnet-4": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    "claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    "claude-opus-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    "claude-opus-4-7": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    "claude-opus-4-6": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    "claude-opus-4-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
     "claude-opus-4": { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
     "claude-haiku-4": { input: 0.8, output: 4, cacheRead: 0.08, cacheWrite: 1 },
+    "gpt-5.6-sol": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+    "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
+    "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
+    "gpt-5.6": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
     "gpt-5": { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
     "gpt-5.1": { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
     "gpt-5.2": { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 1.25 },
@@ -37,10 +62,18 @@ export function lookupPrice(table: PriceTable, model: string | undefined): Model
   if (!model) return undefined;
   if (table.models[model]) return table.models[model];
   const lower = model.toLowerCase();
+  let bestName: string | undefined;
+  let bestPrice: ModelPrice | undefined;
   for (const [name, price] of Object.entries(table.models)) {
-    if (lower === name || lower.startsWith(`${name}-`) || lower.includes(name)) return price;
+    const key = name.toLowerCase();
+    if (lower === key || lower.startsWith(`${key}-`) || lower.includes(key)) {
+      if (bestName === undefined || key.length > bestName.length) {
+        bestName = key;
+        bestPrice = price;
+      }
+    }
   }
-  return undefined;
+  return bestPrice;
 }
 
 export function parsePriceTable(value: unknown): PriceTable {

@@ -8,8 +8,10 @@ This guide covers local setup, adding a pure TypeScript detector without learnin
 
 Requirements:
 
-- [Bun](https://bun.sh) 1.1 or newer (CI uses 1.5.0)
+- [Bun](https://bun.sh) 1.4 or newer (CI uses 1.5.0)
 - Node.js 22 or newer, for the Node CLI bundle
+
+`bun.lock` uses `lockfileVersion` 2. Bun 1.2 and 1.3 fail `bun install` with `Unknown lockfile version`. Upgrade Bun, or run `bunx bun@1.5.0 install`. Do not delete `bun.lock` and regenerate it with an older Bun.
 
 ```bash
 git clone https://github.com/mherzog4/tracekit.git
