@@ -1,18 +1,27 @@
-# TraceKit
+# TraceKit — Coding Agent Debugger and Trajectory Dataset Curation
 
 [![CI](https://github.com/mherzog4/tracekit/actions/workflows/ci.yml/badge.svg)](https://github.com/mherzog4/tracekit/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@tracekit/cli.svg)](https://www.npmjs.com/package/@tracekit/cli)
 [![ATIF v2.0](https://img.shields.io/badge/ATIF-v2.0-1f6feb.svg)](https://atif.harborframework.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node 22+](https://img.shields.io/badge/Node-22%2B-339933.svg)](package.json)
+[![Bun](https://img.shields.io/badge/Bun-1.1%2B-000000.svg)](package.json)
 
-TraceKit is an open-source, MIT-licensed debugger for coding-agent trajectories. It discovers local Claude Code, Codex CLI, pi, and opencode sessions with zero config, imports Cursor and Devin exports from local files, normalizes them to **ATIF v2.0**, clusters deterministic failure modes, and exports redacted ATIF or eval-ready JSONL.
+TraceKit is an open-source, MIT-licensed coding agent debugger for **cross-harness diagnosis and dataset curation**. It discovers local **Claude Code**, **Codex CLI**, **pi**, and **opencode** sessions with zero config, imports **Cursor** and **Devin** exports from local files, and normalizes every trajectory to **ATIF v2.0**.
 
-TraceKit focuses on **cross-harness diagnosis and dataset curation**. Session viewers replay one harness's logs. TraceKit compares failure modes, wasted tokens, and cost across harnesses, then turns the same normalized trajectories into shareable ATIF or eval datasets.
+**Diagnose** deterministic failure-mode clusters and the wasted tokens and cost they burn. **Curate** redacted `.atif.jsonl`, Harbor eval tasks, SFT data, and DPO preference pairs from the same store.
 
-It is built for agent-first use: fast startup, machine-readable JSON/NDJSON, and a Node 22+ / Bun dual-compatible CLI (`npx @tracekit/cli`). The npm package is `@tracekit/cli` because unscoped `tracekit` on npm is an unrelated stack-trace library. The installed binary is still `tracekit`.
+Session viewers replay one harness's logs. TraceKit compares failure modes, wasted tokens, and cost across harnesses, then turns those normalized trajectories into shareable eval and training datasets.
+
+It is built for agent-first use: fast startup, machine-readable JSON/NDJSON, and a Node 22+ / Bun dual-compatible CLI (`npx @tracekit/cli`).
+
+![TraceKit clusters failures and wasted costs across six coding agents and exports redacted ATIF v2.0, Harbor eval, SFT, and DPO data](docs/assets/social-preview.png)
+
+[Install](#install) · [Quickstart](#quickstart) · [Demo](#demo) · [Export](#export-atif-harbor-evals-and-sftdpo-datasets) · [CLI reference](#cli-reference) · [Architecture](#architecture) · [Compare](#how-tracekit-compares-to-session-viewers) · [FAQ](#faq)
 
 ## Install
+
+The npm package is `@tracekit/cli` because unscoped `tracekit` on npm is an unrelated stack-trace library. The installed binary is still `tracekit`.
 
 ```bash
 # npm / npx (Node 22+)
@@ -157,6 +166,18 @@ Default `tracekit report` makes no network calls and incurs no LLM cost. Pass `-
 
 `--llm-provider` is `openai`, `anthropic`, or `ollama`. `--llm-model` and `--llm-endpoint` override the provider defaults (`gpt-4o-mini` / `https://api.openai.com/v1`, `claude-3-5-haiku-latest` / `https://api.anthropic.com`, `llama3.2` / `http://127.0.0.1:11434`). `--model` still filters sessions by the harness model and is unrelated to `--llm-model`. API keys come from `TRACEKIT_LLM_API_KEY`, or from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. Local Ollama needs no key. HTTP endpoints are accepted only for loopback hosts so API keys and cluster summaries are not sent in the clear.
 
+## Export ATIF, Harbor evals, and SFT/DPO datasets
+
+TraceKit curates shareable datasets from the same normalized store used for diagnosis. Exports are redacted by default.
+
+| Dataset | Command | Output |
+| --- | --- | --- |
+| ATIF v2.0 | `tracekit export --in .tracekit --format atif --out trajectories.atif.jsonl` | Redacted consolidated `.atif.jsonl` trajectories |
+| Harbor eval tasks | `tracekit export --in .tracekit --format evals --harbor-out harbor-tasks` | Harbor task directories from eval cases |
+| SFT | `tracekit export --in .tracekit --format sft --out sft.jsonl` | Supervised fine-tuning examples |
+| DPO | `tracekit export --in .tracekit --format dpo --min-quality 0.5 --out dpo.jsonl` | Preference pairs at or above the quality floor |
+| Redaction check | `tracekit export --in trajectories.atif.jsonl --check-redaction` | Non-zero exit if residual sensitive data remains |
+
 ## CLI reference
 
 | Command | Purpose |
@@ -250,15 +271,15 @@ native sessions  →  harness adapters  →  normalized trajectories
                           optional `tracekit ui` (localhost only)
 ```
 
-## Privacy
-
-Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports, exports, and the `tracekit ui` dashboard are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
-
 - **Effect-TS** sits at the CLI, schema, and I/O boundary (`effect`, `@effect/cli`, `@effect/platform`, `@effect/platform-node`, `effect/Schema`).
 - **Harness adapters** parse Claude Code, Codex CLI, pi, opencode, Cursor, and Devin into a plain TypeScript session model.
 - **Failure-mode detectors** are pure functions with no Effect imports, so new detectors do not require Effect knowledge.
 - **Local store** defaults to `.tracekit/` (`index.json` + `sessions/*.atif.jsonl` + `index.sqlite`). Writes use temporary files and atomic renames. Filtered ingests merge into the existing index. Store corruption is reported instead of scanning leftover session files. The SQLite index is versioned, private, and used for incremental ingest, cached reports/exports, and FTS5 search.
 - **`tracekit ui`** is optional and lazy-loaded. It binds to `127.0.0.1`, prints a local URL that includes a one-time access token, serves a self-contained page with no CDNs or third-party scripts, ranks failure clusters by frequency and wasted tokens or cost, shows diffs of failing or thrashing edits, and can export selected clusters as redacted `tracekit.eval.v1` cases. It is not a session viewer. Adapters, reports, and exports work without it.
+
+## Privacy
+
+Ingest stores original, unredacted sessions in `.tracekit/` with private file permissions. Delete that directory when you are done (`rm -rf .tracekit`). Reports, exports, and the `tracekit ui` dashboard are redacted by default; `--check-redaction` scans an existing export and exits non-zero if residual sensitive data remains. Automatic redaction does not guarantee removal of every secret. Default reports stay local. `--name-clusters` sends only redacted, size-limited cluster summaries to the configured model endpoint. See [PRIVACY.md](PRIVACY.md) for the covered secret, PII, and path categories and the placeholder allowlist. Report redaction leaks privately as described in [SECURITY.md](SECURITY.md).
 
 ## Ingest scale benchmark
 
@@ -327,6 +348,42 @@ bun run benchmark:detectors
 The command prints per-detector precision, recall, F1, and false-positive/false-negative examples as JSON. CI fails if any synthetic detector drops below precision/recall/F1 of 0.90 (`benchmarks/detectors/thresholds.json`). Held-out metrics are reported and not gated.
 
 `bun run check:detectors` walks detector imports transitively and fails on Effect packages, filesystem APIs, or clock/random usage.
+
+## How TraceKit compares to session viewers
+
+| Capability | Session viewers | TraceKit |
+| --- | --- | --- |
+| Primary job | Replay one harness's logs | Cross-harness diagnosis and dataset curation |
+| Failure analysis | Manual inspection of a single session | Deterministic failure-mode clustering |
+| Cost | Token totals for one run | Wasted tokens and cost by failure mode, harness, and model |
+| Harness coverage | Usually one agent | Claude Code, Codex CLI, pi, opencode, Cursor, and Devin |
+| Output | Playback and transcripts | Redacted ATIF v2.0, Harbor evals, SFT data, and DPO pairs |
+
+## FAQ
+
+### Which coding agents does TraceKit support?
+
+Zero-config discovery covers Claude Code, Codex CLI, pi, and opencode. Cursor and Devin import from local files. Pass `--harness claude-code|codex-cli|pi|opencode|cursor|devin` to limit a run.
+
+### Does TraceKit need an LLM to detect failures?
+
+No. Default reports use deterministic detectors and clustering. `--name-clusters` is opt-in and only adds labels and summaries; it never changes findings or cluster membership.
+
+### How do I convert Claude Code, Codex CLI, or other harness sessions to ATIF v2.0?
+
+Run `tracekit ingest --out .tracekit`, then `tracekit export --in .tracekit --format atif --out trajectories.atif.jsonl`. Validate the file with `tracekit validate trajectories.atif.jsonl`.
+
+### How do I export Harbor evals, SFT data, or DPO pairs?
+
+Use `tracekit export --format evals --harbor-out harbor-tasks` for Harbor eval tasks, `--format sft` for SFT data, and `--format dpo --min-quality 0.5` for DPO preference pairs.
+
+### Does session data leave my machine?
+
+Default ingest, report, and export stay local. Reports and exports are redacted by default, and `--check-redaction` scans an existing export. `--name-clusters` sends only redacted, size-limited cluster summaries.
+
+### Which runtimes are supported?
+
+Node 22+ and Bun 1.1+. Install with `npx @tracekit/cli` or `bunx @tracekit/cli`.
 
 ## Contributing
 

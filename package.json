@@ -1,7 +1,7 @@
 {
   "name": "@tracekit/cli",
   "version": "0.1.0",
-  "description": "Cross-harness coding-agent trajectory debugger, deterministic failure-mode clusterer, and ATIF v2.0 eval/RL exporter.",
+  "description": "Coding agent debugger for Claude Code, Codex CLI, pi, opencode, Cursor, and Devin. Clusters failure modes, measures wasted tokens and cost, and exports redacted ATIF v2.0, Harbor evals, and SFT/DPO datasets.",
   "license": "MIT",
   "author": "Matt Herzog",
   "type": "module",
@@ -85,7 +85,25 @@
     "codex",
     "pi",
     "opencode",
-    "effect-ts"
+    "effect-ts",
+    "atif-v2",
+    "codex-cli",
+    "pi-agent",
+    "cursor",
+    "devin",
+    "agent-trajectories",
+    "agent-evaluation",
+    "agent-observability",
+    "llm-evaluation",
+    "debugging",
+    "token-usage",
+    "harbor",
+    "sft",
+    "dpo",
+    "fine-tuning",
+    "cli",
+    "bun",
+    "typescript"
   ],
   "packageManager": "bun@1.5.0"
 }
