@@ -17,7 +17,7 @@ It is built for agent-first use: fast startup, machine-readable JSON/NDJSON, and
 
 ![TraceKit clusters failures and wasted costs across six coding agents and exports redacted ATIF v2.0, Harbor eval, SFT, and DPO data](docs/assets/social-preview.png)
 
-[Install](#install) · [Quickstart](#quickstart) · [Demo](#demo) · [Export](#export-atif-harbor-evals-and-sftdpo-datasets) · [CLI reference](#cli-reference) · [Architecture](#architecture) · [Compare](#how-tracekit-compares-to-session-viewers) · [FAQ](#faq)
+[Install](#install) · [Quickstart](#quickstart) · [Demo](#demo) · [Case studies](#case-studies) · [Export](#export-atif-harbor-evals-and-sftdpo-datasets) · [CLI reference](#cli-reference) · [Architecture](#architecture) · [Compare](#how-tracekit-compares-to-session-viewers) · [FAQ](#faq)
 
 ## Install
 
@@ -104,6 +104,10 @@ claude-sonnet-4-5           2         1370        $0.0042
 <!-- docs-demo:end -->
 
 The same fixtures produce two findings: a Claude Code `Read` of `demo-app/missing.py` that failed with `ENOENT`, and a completed pi trajectory that edited files without a later test, lint, or typecheck.
+
+## Case studies
+
+[Case Study #1: 123-session dogfooding audit](docs/case-studies/01-dogfood-audit.md). 257 findings, 104,421,166 wasted tokens, `$22.6640` known USD, and 71,384,101 unpriced Claude Code tokens.
 
 ```bash
 # ingest whatever local sessions are on this machine
