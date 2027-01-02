@@ -1,0 +1,1267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <script>document.documentElement.classList.add('js-motion');</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Claude Code Token Usage: See Which Agent Failures Wasted It</title>
+  <meta name="description" content="See where your Claude Code token usage went. TraceKit finds costly agent failures in your local logs." />
+  <script>
+    if (location.pathname === "/tracekit") {
+      location.replace("/tracekit/" + location.search + location.hash);
+    }
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet"></noscript>
+  <style>
+:root {
+  --color-primary: #fbca00;
+  --color-on-primary: #08090a;
+  --color-background: #08090a;
+  --color-surface: #131415;
+  --color-surface-deep: #0a0b0c;
+  --color-surface-raised: #151618;
+  --color-border: #2b2b2b;
+  --color-border-subtle: #222325;
+  --color-text: #f7f8f8;
+  --color-text-secondary: #e5e5e6;
+  --color-text-muted: #959597;
+  --color-nav-button: #e5e5e6;
+  --color-on-nav-button: #08090a;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --text-h2: 32px;
+  --text-h3: 18px;
+  --text-body: 17px;
+  --text-body-sm: 14px;
+  --text-label: 13px;
+  --text-wordmark: 17px;
+  --text-code: 13px;
+  --text-code-sm: 12px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --gutter: 56px;
+  --shadow-panel: 0 0 0 1px #0a0b0c, 0 24px 60px rgba(0, 0, 0, 0.45);
+  --motion-dur: 500ms;
+  --motion-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --motion-dist: 16px;
+  --motion-stagger: 80ms;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body.lp {
+  background: var(--color-background);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+.lp a { text-decoration: none; }
+.lp code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+.lp .band { border-bottom: 1px solid var(--color-border-subtle); }
+.lp .band[data-bg="background"] { background: var(--color-background); }
+.lp .band[data-bg="surface-deep"] { background: var(--color-surface-deep); }
+.lp .frame {
+  max-width: 1328px;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+.lp .rail {
+  border-left: 1px solid var(--color-border-subtle);
+  border-right: 1px solid var(--color-border-subtle);
+  padding: 108px 40px;
+}
+.lp .section-header { max-width: 720px; margin-bottom: 24px; }
+.lp h1, .lp h2, .lp h3 { text-wrap: balance; }
+.lp .section-title {
+  font-size: var(--text-h2);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.lp .section-subhead {
+  margin-top: 10px;
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+.lp .button-primary,
+.lp .button-secondary {
+  font-family: var(--font-sans);
+  font-size: var(--text-body-sm);
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  min-height: 44px;
+}
+.lp .button-primary {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-weight: 600;
+  padding: 10px 20px;
+}
+.lp .button-secondary {
+  color: var(--color-text);
+  font-weight: 500;
+  border: 1px solid var(--color-border);
+  padding: 10px 18px;
+  background: var(--color-surface);
+}
+.lp .button-note {
+  margin-top: 12px;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+}
+.lp .card {
+  min-width: 0;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 20px;
+}
+.lp .badge {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-code-sm);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: var(--radius-pill);
+  padding: 6px 12px;
+}
+.lp a, .lp button, .lp summary, .lp .card {
+  transition: opacity 150ms ease, color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+@media (hover: hover) {
+  .lp .button-primary:hover,
+  .lp .button-secondary:hover,
+  .lp .nav-copy:hover { opacity: 0.9; }
+  .lp .nav-center a:hover,
+  .lp .nav-right a:hover,
+  .lp .footer-links a:hover { color: var(--color-text); }
+  .lp .faq-item summary:hover { color: var(--color-text-secondary); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .lp *, .lp *::before, .lp *::after { animation: none !important; transition: none !important; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .js-motion [data-reveal]:not(.in),
+  .js-motion [data-reveal-row]:not(.in) > * {
+    opacity: 0;
+    transform: translateY(var(--motion-dist));
+  }
+  .js-motion [data-reveal].in {
+    opacity: 1;
+    transform: none;
+    transition: opacity var(--motion-dur) var(--motion-ease), transform var(--motion-dur) var(--motion-ease);
+    transition-delay: var(--reveal-delay, 0ms);
+  }
+  .js-motion [data-reveal-row].in > * {
+    opacity: 1;
+    transform: none;
+    transition: opacity var(--motion-dur) var(--motion-ease), transform var(--motion-dur) var(--motion-ease);
+  }
+  .js-motion [data-reveal-row].in > *:nth-child(2) { transition-delay: var(--motion-stagger); }
+  .js-motion [data-reveal-row].in > *:nth-child(3) { transition-delay: calc(var(--motion-stagger) * 2); }
+  .js-motion [data-reveal-row].in > *:nth-child(4) { transition-delay: calc(var(--motion-stagger) * 3); }
+  .js-motion #hero .hero-sub { --reveal-delay: 80ms; }
+  .js-motion #hero .hero-cmd-row { --reveal-delay: 160ms; }
+  .js-motion #hero .button-note { --reveal-delay: 200ms; }
+  .js-motion #hero .hero-visual { --reveal-delay: 160ms; }
+}
+
+.lp .tk-win {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(247, 248, 248, 0.05), var(--shadow-panel);
+  min-width: 0;
+}
+.lp .tk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--color-surface-deep);
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+.lp .tk-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.lp .tk-dots { display: inline-flex; gap: 5px; flex: none; }
+.lp .tk-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-border);
+  display: block;
+}
+.lp .tk-title {
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lp .tk-pill {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.lp .tk-cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: rgba(247, 248, 248, 0.015);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--color-text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.lp .tk-prompt { color: var(--color-primary); flex: none; }
+.lp .tk-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-deep);
+}
+.lp .tk-kpi {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  min-width: 0;
+}
+.lp .tk-kpi-k {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+.lp .tk-kpi-v {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+.lp .tk-kpi-v.accent { color: var(--color-primary); }
+.lp .tk-scroll { overflow-x: auto; }
+.lp .tk-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.lp .tk-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+.lp .tk-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.lp .tk-table tr:last-child td { border-bottom: none; }
+.lp .tk-table th.num,
+.lp .tk-table td.num { text-align: right; }
+.lp .tk-table tr.hot td {
+  background: rgba(251, 202, 0, 0.06);
+  color: var(--color-text);
+}
+.lp .tk-table tr.hot td.cost {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.lp .tk-meter-cell { width: 72px; }
+.lp .tk-meter {
+  height: 5px;
+  width: 64px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-deep);
+  border: 1px solid var(--color-border-subtle);
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+}
+.lp .tk-meter i {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-border);
+}
+.lp .tk-meter.hot i { background: var(--color-primary); }
+.lp .tk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-deep);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+}
+.lp .tk-foot strong { color: var(--color-text-secondary); font-weight: 500; }
+.lp .tk-foot .accent { color: var(--color-primary); font-weight: 600; }
+
+.lp .nav-wrap {
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-deep);
+}
+.lp .nav-bar {
+  max-width: 1328px;
+  margin: 0 auto;
+  min-height: 64px;
+  padding: 8px var(--gutter);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+}
+.lp .nav-wordmark {
+  font-size: var(--text-wordmark);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--color-text);
+}
+.lp .nav-center {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  font-size: var(--text-label);
+}
+.lp .nav-center a { color: var(--color-text-muted); }
+.lp .nav-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  font-size: var(--text-label);
+}
+.lp .nav-right a { color: var(--color-text-muted); }
+.lp .nav-copy {
+  background: var(--color-nav-button);
+  color: var(--color-on-nav-button) !important;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lp .hero-rail {
+  display: grid;
+  grid-template-columns: 0.92fr 1.18fr;
+  align-items: center;
+  gap: 40px;
+  padding: 48px 40px 44px;
+}
+.lp .hero-h1 {
+  font-size: 46px;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.lp .hero-sub {
+  margin-top: 16px;
+  font-size: var(--text-body);
+  line-height: 1.5;
+  color: var(--color-text-muted);
+  max-width: 460px;
+}
+.lp .hero-cmd-row {
+  margin-top: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.lp .hero-cmd-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  padding: 5px 5px 5px 16px;
+  max-width: 100%;
+}
+.lp .hero-cmd-text {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  color: var(--color-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.lp .hero-cmd-prompt { color: var(--color-primary); }
+.lp .hero-visual { min-width: 0; }
+
+.lp .proof-rail { padding: 20px 40px 22px; }
+.lp .proof-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.lp .proof-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  min-width: 0;
+}
+.lp .proof-value {
+  font-family: var(--font-mono);
+  font-size: 22px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.lp .proof-value.accent { color: var(--color-primary); }
+.lp .proof-label {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-text-muted);
+}
+.lp .proof-caption {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+
+.lp .steps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.lp .step-card { display: flex; flex-direction: column; gap: 8px; }
+.lp .step-num {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.lp .step-card h3 {
+  font-size: var(--text-h3);
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.lp .step-card p {
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+.lp .run-block {
+  margin-top: 20px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.lp .run-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-deep);
+}
+.lp .run-label {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+.lp .run-block pre {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 14px 16px;
+  color: var(--color-text);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.lp .feature-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.lp .feature-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lp .feature-card h3 {
+  font-size: var(--text-h3);
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.lp .feature-card p {
+  font-size: var(--text-body-sm);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+.lp .chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lp .chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-deep);
+  color: var(--color-text-muted);
+}
+.lp .mini-rows { display: flex; flex-direction: column; gap: 6px; }
+.lp .mini-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--color-surface-deep);
+  border: 1px solid var(--color-border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+.lp .mini-row.hot {
+  border-color: rgba(251, 202, 0, 0.35);
+  background: rgba(251, 202, 0, 0.06);
+  color: var(--color-text);
+}
+.lp .mini-row.hot span:last-child { color: var(--color-primary); font-weight: 600; }
+.lp .mini-json {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--color-surface-deep);
+  border: 1px solid var(--color-border-subtle);
+  color: var(--color-text-muted);
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lp .mini-json .mask {
+  color: var(--color-primary);
+  background: rgba(251, 202, 0, 0.09);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.lp .faq-grid {
+  display: grid;
+  grid-template-columns: 0.55fr 1.45fr;
+  gap: 32px;
+  align-items: start;
+}
+.lp .faq-list {
+  min-width: 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.lp .faq-item { border-bottom: 1px solid var(--color-border-subtle); }
+.lp .faq-item summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 16px 0;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--color-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.lp .faq-item summary::-webkit-details-marker { display: none; }
+.lp .faq-item summary::after {
+  content: "+";
+  font-family: var(--font-mono);
+  font-size: 18px;
+  color: var(--color-text-muted);
+  flex: none;
+}
+.lp .faq-item[open] summary::after {
+  content: "-";
+  color: var(--color-primary);
+}
+.lp .faq-answer {
+  padding: 0 0 16px;
+  font-size: var(--text-body-sm);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.lp .final-cta-rail { padding: 36px 40px; }
+.lp .final-cta-banner {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 28px 32px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.lp .final-cta-copy h2 {
+  font-size: 28px;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.lp .final-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.lp .footer-wrap { background: var(--color-surface-deep); }
+.lp .footer-bar {
+  max-width: 1328px;
+  margin: 0 auto;
+  padding: 16px var(--gutter);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  font-size: var(--text-label);
+  color: var(--color-text-muted);
+}
+.lp .footer-wordmark {
+  font-size: var(--text-wordmark);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--color-text);
+}
+.lp .footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+.lp .footer-links a { color: var(--color-text-muted); }
+
+@media (max-width: 1239px) {
+  .lp .hero-rail { grid-template-columns: 1fr; gap: 28px; }
+  .lp .hero-copy { max-width: 640px; }
+}
+@media (max-width: 900px) {
+  .lp .frame { padding: 0 var(--space-sm); }
+  .lp .rail { padding: 36px 14px; }
+  .lp .section-title { font-size: 26px; }
+  .lp .nav-bar {
+    padding: 4px 16px 6px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 12px;
+  }
+  .lp .nav-center {
+    order: 3;
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 0 16px;
+  }
+  .lp .nav-right { margin-left: auto; }
+  .lp .hero-rail { padding: 20px 14px 24px; gap: 20px; }
+  .lp .hero-h1 { font-size: 32px; }
+  .lp .hero-sub { font-size: 16px; margin-top: 10px; }
+  .lp .hero-cmd-row { margin-top: 16px; }
+  .lp .hero-cmd-bar { padding: 4px 4px 4px 12px; gap: 8px; }
+  .lp .hero-cmd-text { font-size: 12px; }
+  .lp .proof-rail { padding: 16px 14px; }
+  .lp .proof-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lp .steps-grid,
+  .lp .feature-grid,
+  .lp .faq-grid { grid-template-columns: 1fr; }
+  .lp .tk-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; gap: 6px; }
+  .lp .tk-kpi-v { font-size: 12.5px; }
+  .lp .tk-table { font-size: 10px; }
+  .lp .tk-table th, .lp .tk-table td { padding: 6px 6px; }
+  .lp .tk-meter-cell { display: none; }
+  .lp .tk-kpi-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .lp .tk-bar { padding: 8px 10px; font-size: 10px; }
+  .lp .tk-cmd { padding: 8px 10px; font-size: 10.5px; }
+  .lp .tk-foot { padding: 8px 10px; font-size: 10px; }
+  .lp .final-cta-rail { padding: 28px 14px; }
+  .lp .final-cta-banner { padding: 22px 18px; }
+  .lp .final-cta-copy h2 { font-size: 24px; }
+  .lp .footer-bar { padding: 16px; }
+  .lp .run-block pre { font-size: 12px; }
+}
+@media (max-width: 600px) {
+  .lp .tk-scroll .tk-table th:nth-child(2),
+  .lp .tk-scroll .tk-table td:nth-child(2) { display: none; }
+  .lp .tk-scroll .tk-table { width: 100%; }
+  .lp .tk-scroll .tk-table th,
+  .lp .tk-scroll .tk-table td { padding-left: 4px; padding-right: 4px; }
+  .lp .tk-table td:first-child,
+  .lp .tk-table th:first-child { white-space: normal; }
+}
+@media (max-width: 1439px) {
+  .lp .nav-wordmark,
+  .lp .footer-wordmark,
+  .lp .footer-links a,
+  .lp .nav-center a,
+  .lp .nav-right > a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .lp .footer-links a,
+  .lp .nav-center a,
+  .lp .nav-right > a { justify-content: center; }
+}
+  </style>
+  <link rel="canonical" href="https://mattherzog.xyz/tracekit">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2308090a'/%3E%3Crect x='1.5' y='1.5' width='61' height='61' rx='12.5' fill='none' stroke='%232b2b2b' stroke-width='3'/%3E%3Cpath d='M18 20l13 12-13 12' fill='none' stroke='%23fbca00' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M36 45h12' stroke='%23f7f8f8' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E" type="image/svg+xml">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Claude Code Token Usage: See Which Agent Failures Wasted It">
+  <meta property="og:description" content="See where your Claude Code token usage went. TraceKit finds costly agent failures in your local logs.">
+  <meta property="og:url" content="https://mattherzog.xyz/tracekit">
+  <meta property="og:image" content="https://mattherzog.xyz/tracekit/og-homepage.jpg">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta property="og:image:alt" content="Your coding agent burned your tokens. What was it doing?">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Claude Code Token Usage: See Which Agent Failures Wasted It">
+  <meta name="twitter:description" content="See where your Claude Code token usage went. TraceKit finds costly agent failures in your local logs.">
+  <meta name="twitter:image" content="https://mattherzog.xyz/tracekit/og-homepage.jpg">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "TraceKit",
+  "description": "See where your Claude Code token usage went. TraceKit finds costly agent failures in your local logs.",
+  "url": "https://mattherzog.xyz/tracekit",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Node 22+ or Bun 1.1+",
+  "softwareRequirements": "Node 22+ or Bun 1.1+",
+  "license": "https://opensource.org/license/mit",
+  "downloadUrl": "https://github.com/mherzog4/tracekit",
+  "codeRepository": "https://github.com/mherzog4/tracekit",
+  "isAccessibleForFree": true,
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "author": {
+    "@type": "Person",
+    "name": "Matt Herzog",
+    "url": "https://mattherzog.xyz"
+  }
+}
+  </script>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Where does TraceKit find my logs?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Default ingest looks in ~/.claude/projects/ or CLAUDE_CONFIG_DIR, ~/.codex/sessions/ and ~/.codex/archived_sessions/ or CODEX_HOME, ~/.pi/agent/sessions/, and ~/.local/share/opencode/. You can also pass --path to a specific file or folder."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Which harnesses work?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Claude Code, Codex CLI, pi, and opencode are discovered with zero config. Cursor and Devin come in from a local export or transcript file, or with --harness cursor or --harness devin. All 6 land in one report as ATIF v2.0. TraceKit does not open Cursor state.vscdb or Devin sessions.db."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does anything leave my machine, and are secrets redacted?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Default ingest, report, and export stay on your machine and make no network calls. Reports and exports redact secrets and local paths by default. --check-redaction scans an export and exits with an error if sensitive data remains. The local .tracekit/ store keeps the original unredacted sessions. Automatic redaction cannot promise to catch every secret, so review an export before you share it. --name-clusters is off by default and is the only feature that sends data off the machine, and it sends only redacted cluster summaries."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How does TraceKit calculate wasted tokens and cost?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "A step is wasted when at least one finding references it. Overlapping findings on the same step count that step once in the overall total. Cost uses a harness-reported value when present, otherwise a versioned offline price table. Unknown cost is listed separately and is never treated as $0."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Is TraceKit really free and MIT licensed?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. TraceKit is free and MIT licensed, with no account and no credit card. You need Node 22+ or Bun 1.1+. Until the first npm release, run it from a checkout with bun src/cli.ts."
+      }
+    }
+  ]
+}
+  </script>
+  <!-- Google tag (gtag.js) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-HL9MPBDDRB"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-HL9MPBDDRB');
+  </script>
+</head>
+<body class="lp">
+  <header id="nav" class="nav-wrap">
+    <nav class="nav-bar" aria-label="Main">
+      <a class="nav-wordmark" href="#hero">TraceKit</a>
+      <div class="nav-center">
+        <a href="#how-it-works">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#faq">FAQ</a>
+      </div>
+      <div class="nav-right">
+        <a href="https://github.com/mherzog4/tracekit">GitHub</a>
+        <a class="nav-copy" href="#run-tracekit">Copy</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section id="hero" class="band" data-bg="background">
+      <div class="frame">
+        <div class="rail hero-rail">
+          <div class="hero-copy">
+            <h1 class="hero-h1" data-reveal>Your coding agent burned your tokens. What was it doing?</h1>
+            <p class="hero-sub" data-reveal>See where your Claude Code token usage went. TraceKit finds costly agent failures in your local logs.</p>
+            <div class="hero-cmd-row" data-reveal>
+              <div class="hero-cmd-bar">
+                <span class="hero-cmd-text"><span class="hero-cmd-prompt">$</span><span>bun src/cli.ts ingest</span></span>
+                <a class="button-primary hero-btn" href="#run-tracekit">Copy</a>
+              </div>
+              <a class="button-secondary" href="https://github.com/mherzog4/tracekit">GitHub</a>
+            </div>
+            <p class="button-note" data-reveal>Free, MIT, runs locally. Zero cloud setup. Exports redact secrets by default.</p>
+          </div>
+
+          <div class="hero-visual" data-reveal>
+            <div class="tk-win">
+              <div class="tk-bar">
+                <span class="tk-bar-left"><span class="tk-dots"><i></i><i></i><i></i></span><span class="tk-title">tracekit report --format table</span></span>
+                <span class="tk-pill">local · 0 AI calls</span>
+              </div>
+              <div class="tk-cmd"><span class="tk-prompt">$</span><span>bun src/cli.ts report --format table</span></div>
+              <div class="tk-kpi-strip">
+                <div class="tk-kpi"><div class="tk-kpi-k">sessions</div><div class="tk-kpi-v">123</div></div>
+                <div class="tk-kpi"><div class="tk-kpi-k">findings</div><div class="tk-kpi-v">257</div></div>
+                <div class="tk-kpi"><div class="tk-kpi-k">wasted tok</div><div class="tk-kpi-v">104.4M</div></div>
+                <div class="tk-kpi"><div class="tk-kpi-k">known usd</div><div class="tk-kpi-v accent">$22.66</div></div>
+              </div>
+              <div class="tk-scroll">
+                <table class="tk-table">
+                  <thead>
+                    <tr><th>mode</th><th class="num">findings</th><th class="num">tokens</th><th class="tk-meter-cell"></th><th class="num">known_usd</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>token_burn_no_progress</td><td class="num">39</td><td class="num">49,539,602</td><td class="tk-meter-cell"><span class="tk-meter"><i style="width: 100%"></i></span></td><td class="num">$0.5399</td></tr>
+                    <tr class="hot"><td>verification_skip</td><td class="num">18</td><td class="num">28,420,026</td><td class="tk-meter-cell"><span class="tk-meter hot"><i style="width: 57%"></i></span></td><td class="num cost">$9.1967</td></tr>
+                    <tr><td>hallucinated_path_or_tool</td><td class="num">176</td><td class="num">16,280,484</td><td class="tk-meter-cell"><span class="tk-meter"><i style="width: 33%"></i></span></td><td class="num">$5.2729</td></tr>
+                    <tr><td>edit_thrash</td><td class="num">17</td><td class="num">9,087,573</td><td class="tk-meter-cell"><span class="tk-meter"><i style="width: 18%"></i></span></td><td class="num">$5.2623</td></tr>
+                    <tr><td>context_rot_post_compaction</td><td class="num">5</td><td class="num">2,118,689</td><td class="tk-meter-cell"><span class="tk-meter"><i style="width: 6%"></i></span></td><td class="num">$2.9072</td></tr>
+                    <tr><td>human_bailout</td><td class="num">2</td><td class="num">0</td><td class="tk-meter-cell"><span class="tk-meter"><i style="width: 2%"></i></span></td><td class="num">$0.0000</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="tk-foot">
+                <span><strong>claude-code</strong> 116 findings · 71.4M tok</span>
+                <span><strong>pi</strong> 141 findings · 33.0M tok · <span class="accent">$22.6640</span></span>
+              </div>
+            </div>
+            <div class="badge">123 of my own sessions audited, Jan 1, 2027</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="proof" class="band" data-bg="surface-deep">
+      <div class="frame">
+        <div class="rail proof-rail">
+          <div class="proof-grid" data-reveal-row>
+            <div class="proof-card">
+              <div class="proof-value">123</div>
+              <p class="proof-label">sessions</p>
+            </div>
+            <div class="proof-card">
+              <div class="proof-value">257</div>
+              <p class="proof-label">findings</p>
+            </div>
+            <div class="proof-card">
+              <div class="proof-value">104.4M</div>
+              <p class="proof-label">wasted tokens</p>
+            </div>
+            <div class="proof-card">
+              <div class="proof-value accent">$22.66</div>
+              <p class="proof-label">known cost</p>
+            </div>
+          </div>
+          <p class="proof-caption">These numbers came from real Claude Code, pi, and Codex CLI logs in a Jan 1, 2027 audit. No synthetic demo data.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="band" data-bg="background">
+      <div class="frame">
+        <div class="rail">
+          <div class="section-header" data-reveal>
+            <h2 class="section-title">How it works</h2>
+            <p class="section-subhead">Three commands. Zero cloud setup.</p>
+          </div>
+          <div class="steps-grid" data-reveal-row>
+            <article class="card step-card">
+              <div class="step-num">1. Ingest</div>
+              <h3>Find the sessions already on disk</h3>
+              <p>TraceKit discovers Claude Code, Codex CLI, pi, and opencode logs with no setup and saves them in a local .tracekit folder.</p>
+            </article>
+            <article class="card step-card">
+              <div class="step-num">2. Report</div>
+              <h3>See which failure burned the tokens</h3>
+              <p>Eight deterministic rules rank failure clusters by wasted tokens and known dollars, with no model calls.</p>
+            </article>
+            <article class="card step-card">
+              <div class="step-num">3. Export</div>
+              <h3>Keep a clean copy you can share</h3>
+              <p>Export redacted ATIF v2.0, eval cases, and SFT or DPO pairs, then scan the file with --check-redaction.</p>
+            </article>
+          </div>
+          <div class="run-block" id="run-tracekit" data-reveal>
+            <div class="run-head">
+              <p class="run-label">Run it from a checkout until the first npm release:</p>
+              <a class="button-primary" href="#run-tracekit">Copy</a>
+            </div>
+            <pre>git clone https://github.com/mherzog4/tracekit.git
+cd tracekit
+bun install
+bun src/cli.ts ingest
+bun src/cli.ts report --format table</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="band" data-bg="surface-deep">
+      <div class="frame">
+        <div class="rail">
+          <div class="section-header" data-reveal>
+            <h2 class="section-title">What it catches and exports</h2>
+            <p class="section-subhead">Local diagnosis first, then a redacted dataset if you want one.</p>
+          </div>
+          <div class="feature-grid" data-reveal-row>
+            <article class="card feature-card">
+              <h3>8 deterministic detectors</h3>
+              <p>Pure TypeScript rules with zero LLM judge cost. The same session gives the same findings every time.</p>
+              <div class="chip-row">
+                <span class="chip">shell_retry_loop</span>
+                <span class="chip">edit_thrash</span>
+                <span class="chip">context_rot_post_compaction</span>
+                <span class="chip">hallucinated_path_or_tool</span>
+                <span class="chip">verification_skip</span>
+                <span class="chip">token_burn_no_progress</span>
+                <span class="chip">subagent_orphan</span>
+                <span class="chip">human_bailout</span>
+              </div>
+            </article>
+            <article class="card feature-card">
+              <h3>Exact wasted tokens and dollars</h3>
+              <p>Every failure cluster is ranked by tokens burned and known USD, so you fix the costliest loops first.</p>
+              <div class="mini-rows">
+                <div class="mini-row hot"><span>verification_skip</span><span>$9.1967</span></div>
+                <div class="mini-row"><span>hallucinated_path_or_tool</span><span>$5.2729</span></div>
+                <div class="mini-row"><span>edit_thrash</span><span>$5.2623</span></div>
+              </div>
+            </article>
+            <article class="card feature-card">
+              <h3>6 local coding harnesses</h3>
+              <p>Zero-config discovery for Claude Code, Codex CLI, pi, and opencode, plus Cursor and Devin exports in one report.</p>
+              <div class="chip-row">
+                <span class="chip">Claude Code</span>
+                <span class="chip">Codex CLI</span>
+                <span class="chip">pi</span>
+                <span class="chip">opencode</span>
+                <span class="chip">Cursor</span>
+                <span class="chip">Devin</span>
+              </div>
+            </article>
+            <article class="card feature-card">
+              <h3>Redacted ATIF v2.0, evals, and SFT/DPO</h3>
+              <p>Exports strip secrets and local paths by default, then write .atif.jsonl, replayable eval cases, and training pairs.</p>
+              <pre class="mini-json">{"schema":"atif/2.0","cwd":"<span class="mask">[REDACTED:path]</span>","output":"OPENAI_API_KEY=<span class="mask">[REDACTED:api_key]</span>"}</pre>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="band" data-bg="background">
+      <div class="frame">
+        <div class="rail">
+          <div class="faq-grid">
+            <div class="section-header" data-reveal>
+              <h2 class="section-title">FAQ</h2>
+            </div>
+            <div class="faq-list">
+              <details class="faq-item" open>
+                <summary>Where does TraceKit find my logs?</summary>
+                <div class="faq-answer">
+                  <p>Default ingest looks in ~/.claude/projects/ or CLAUDE_CONFIG_DIR, ~/.codex/sessions/ and ~/.codex/archived_sessions/ or CODEX_HOME, ~/.pi/agent/sessions/, and ~/.local/share/opencode/. You can also pass --path to a specific file or folder.</p>
+                </div>
+              </details>
+              <details class="faq-item">
+                <summary>Which harnesses work?</summary>
+                <div class="faq-answer">
+                  <p>Claude Code, Codex CLI, pi, and opencode are discovered with zero config. Cursor and Devin come in from a local export or transcript file, or with --harness cursor or --harness devin. All 6 land in one report as ATIF v2.0. TraceKit does not open Cursor state.vscdb or Devin sessions.db.</p>
+                </div>
+              </details>
+              <details class="faq-item">
+                <summary>Does anything leave my machine, and are secrets redacted?</summary>
+                <div class="faq-answer">
+                  <p>Default ingest, report, and export stay on your machine and make no network calls. Reports and exports redact secrets and local paths by default. --check-redaction scans an export and exits with an error if sensitive data remains. The local .tracekit/ store keeps the original unredacted sessions. Automatic redaction cannot promise to catch every secret, so review an export before you share it. --name-clusters is off by default and is the only feature that sends data off the machine, and it sends only redacted cluster summaries.</p>
+                </div>
+              </details>
+              <details class="faq-item">
+                <summary>How does TraceKit calculate wasted tokens and cost?</summary>
+                <div class="faq-answer">
+                  <p>A step is wasted when at least one finding references it. Overlapping findings on the same step count that step once in the overall total. Cost uses a harness-reported value when present, otherwise a versioned offline price table. Unknown cost is listed separately and is never treated as $0.</p>
+                </div>
+              </details>
+              <details class="faq-item">
+                <summary>Is TraceKit really free and MIT licensed?</summary>
+                <div class="faq-answer">
+                  <p>Yes. TraceKit is free and MIT licensed, with no account and no credit card. You need Node 22+ or Bun 1.1+. Until the first npm release, run it from a checkout with bun src/cli.ts.</p>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="final-cta" class="band" data-bg="surface-deep">
+      <div class="frame">
+        <div class="rail final-cta-rail">
+          <div class="final-cta-banner" data-reveal>
+            <div class="final-cta-copy">
+              <h2>Find out what your last bad run was doing.</h2>
+              <p class="button-note">Free, MIT license, Node 22+ or Bun 1.1+.</p>
+            </div>
+            <div class="final-cta-actions">
+              <a class="button-primary" href="#run-tracekit">Copy</a>
+              <a class="button-secondary" href="https://github.com/mherzog4/tracekit">GitHub</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="footer" class="footer-wrap">
+    <div class="footer-bar">
+      <a class="footer-wordmark" href="#hero">TraceKit</a>
+      <div class="footer-links">
+        <span>MIT</span>
+        <a href="https://github.com/mherzog4/tracekit">GitHub</a>
+        <a href="https://mattherzog.xyz">mattherzog.xyz</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+  (function () {
+    var all = function () { return Array.prototype.slice.call(document.querySelectorAll('[data-reveal], [data-reveal-row]')); };
+    var show = function (el) { el.classList.add('in'); };
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || !('IntersectionObserver' in window)) { all().forEach(show); return; }
+    var hero = Array.prototype.slice.call(document.querySelectorAll('#hero [data-reveal], #hero [data-reveal-row]'));
+    requestAnimationFrame(function () { requestAnimationFrame(function () { hero.forEach(show); }); });
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting) { show(e.target); io.unobserve(e.target); }
+      });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.05 });
+    all().forEach(function (el) { if (hero.indexOf(el) === -1) io.observe(el); });
+    var revealThrough = function (target) {
+      if (!target) return;
+      var limit = target.getBoundingClientRect().bottom + window.scrollY;
+      all().forEach(function (el) {
+        if (el.getBoundingClientRect().top + window.scrollY <= limit + window.innerHeight) { show(el); io.unobserve(el); }
+      });
+    };
+    var fromHash = function () {
+      var id = decodeURIComponent((location.hash || '').slice(1));
+      if (id) revealThrough(document.getElementById(id));
+    };
+    window.addEventListener('hashchange', function () { setTimeout(fromHash, 50); });
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href^="#"]');
+      if (!a) return;
+      var t = document.getElementById(a.getAttribute('href').slice(1));
+      setTimeout(function () { revealThrough(t); }, 50);
+    });
+    window.addEventListener('load', function () { setTimeout(fromHash, 50); });
+    window.addEventListener('scroll', function () {
+      all().forEach(function (el) {
+        if (!el.classList.contains('in') && el.getBoundingClientRect().bottom < 0) { show(el); io.unobserve(el); }
+      });
+    }, { passive: true });
+  })();
+  </script>
+  <script>
+  (function () {
+    var buttons = document.querySelectorAll('a[href="#run-tracekit"]');
+    var pre = document.querySelector('#run-tracekit pre');
+    if (!pre || !buttons.length) return;
+    var commands = pre.textContent.replace(/\s+$/, '');
+    function legacyCopy(text) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      return ok;
+    }
+    function flash(btn) {
+      if (!btn.dataset.copyLabel) btn.dataset.copyLabel = btn.textContent;
+      btn.textContent = 'Copied';
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(function () { btn.textContent = btn.dataset.copyLabel; }, 1600);
+    }
+    Array.prototype.forEach.call(buttons, function (btn) {
+      btn.addEventListener('click', function () {
+        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+          navigator.clipboard.writeText(commands).then(function () { flash(btn); }, function () { if (legacyCopy(commands)) flash(btn); });
+        } else if (legacyCopy(commands)) {
+          flash(btn);
+        }
+      });
+    });
+  })();
+  </script>
+  <script>
+  (function () {
+    function send(name, params) {
+      if (typeof window.gtag === 'function') window.gtag('event', name, params);
+    }
+    var buttons = document.querySelectorAll('a[href="#run-tracekit"]');
+    Array.prototype.forEach.call(buttons, function (btn) {
+      var section = btn.closest('section[id]');
+      var place = section ? section.id : (btn.closest('#nav') ? 'nav' : 'unknown');
+      btn.addEventListener('click', function () {
+        send('cta_click', { place: place, page_section: place });
+      });
+    });
+    var seen = {};
+    var sections = document.querySelectorAll('section[id]');
+    function markSeen(section) {
+      if (!section.id || seen[section.id]) return;
+      seen[section.id] = true;
+      send('section_view', { section_id: section.id });
+    }
+    if (!('IntersectionObserver' in window)) {
+      Array.prototype.forEach.call(sections, markSeen);
+      return;
+    }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        markSeen(e.target);
+        io.unobserve(e.target);
+      });
+    }, { threshold: 0 });
+    Array.prototype.forEach.call(sections, function (s) { io.observe(s); });
+  })();
+  </script>
+</body>
+</html>
